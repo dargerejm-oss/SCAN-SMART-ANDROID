@@ -129,21 +129,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Photos de la galerie ou de l'appareil photo (sans le scanner de Google) : on cherche la feuille nous-memes
      * et on la redresse. Si la detection se trompe, « Recadrer » permet de placer les coins a la main.
+     * Rendu « Photo » (1.1) : plusieurs tirages poses sur la table sont trouves, chacun devient une page a part.
      */
     fun ajouterPhotos(uris: List<Uri>, ouvrirRecadrage: (Page) -> Unit = {}) {
-        var derniere: Page? = null
-        run("Ajout des photos", bandeau = false, apres = { if (uris.size == 1) derniere?.let(ouvrirRecadrage) }) {
+        var nouvelles: List<Page> = emptyList()
+        val plusieurs = reglages.photos
+        run("Ajout des photos", bandeau = false, apres = { if (nouvelles.size == 1) ouvrirRecadrage(nouvelles[0]) }) {
             val p = progress()
-            val nouvelles = withContext(Dispatchers.IO) {
-                uris.mapIndexed { i, u ->
-                    p("Recherche des bords : photo ${i + 1} sur ${uris.size}", 100 * i / uris.size)
-                    val b = Images.lire(ctx, u)
-                    doc.ajouter(b, Images.detecter(b)).also { b.recycle() }
+            nouvelles = withContext(Dispatchers.IO) {
+                uris.flatMapIndexed { i, u ->
+                    p((if (plusieurs) "Recherche des photos" else "Recherche des bords") + " : image ${i + 1} sur ${uris.size}", 100 * i / uris.size)
+                    // photos papier : la photo entiere en grand (chaque tirage n en occupe qu une partie)
+                    val b = Images.lire(ctx, u, if (plusieurs) 4096 else Images.COTE_MAX)
+                    val coins = if (plusieurs) Images.detecterPlusieurs(b) else listOf(Images.detecter(b))
+                    coins.map { c -> doc.ajouter(b, c) }.also { b.recycle() }
                 }
             }
-            derniere = nouvelles.lastOrNull()
             changer(pages + nouvelles)
-            if (uris.size > 1) say("📐 Les bords ont été trouvés tout seuls. Si une page est mal coupée, touche « Recadrer ».")
+            if (plusieurs && nouvelles.size > uris.size) say("🖼️ ${nouvelles.size} photos trouvées et redressées. Si une photo est mal coupée, touche « Recadrer ».")
+            else if (nouvelles.size > 1) say("📐 Les bords ont été trouvés tout seuls. Si une page est mal coupée, touche « Recadrer ».")
         }
     }
 
@@ -182,7 +186,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Detection maison des bords sur la photo d'origine (bouton « Trouver les bords »). */
     suspend fun detecter(p: Page): Coins = withContext(Dispatchers.IO) {
         val b = Images.lire(doc.origine(p), 1200)
-        Images.detecter(b).also { b.recycle() }
+        if (!reglages.photos) return@withContext Images.detecter(b).also { b.recycle() }
+        // photos papier : parmi les tirages trouves, celui qui est le plus pres du cadre actuel de cette page
+        val actuel = doc.coins(p) ?: Coins.TOUT
+        fun centre(c: Coins) = c.pts.map { it.first }.average() to c.pts.map { it.second }.average()
+        val (ax, ay) = centre(actuel)
+        Images.detecterPlusieurs(b).minBy { c -> val (x, y) = centre(c); (x - ax) * (x - ax) + (y - ay) * (y - ay) }
+            .also { b.recycle() }
     }
 
     /** Nouveau document : les pages de travail sont oubliees (apres confirmation si elles ne sont pas enregistrees). */
@@ -199,10 +209,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun enregistrer() {
         if (pages.isEmpty()) return
         val r = reglages
-        run(if (r.pdf) "Création du PDF" else "Création des images", apres = { rafraichirDocuments() }) {
+        run(when { r.photos -> "Enregistrement des photos"; r.pdf -> "Création du PDF"; else -> "Création des images" },
+            apres = { rafraichirDocuments() }) {
             val res = withContext(Dispatchers.IO) { Export.enregistrer(ctx, pages.map { doc.page(it) }, nom, r, progress()) }
             modifie = false
             resultat = res
+        }
+    }
+
+    /** Copie prete a partir (l'ecran ouvre alors le mail ou le partage). */
+    var envoi by mutableStateOf<com.jmdargere.scansmart.data.Envoi?>(null)
+
+    /**
+     * 1.1 : la taille choisie ne sert qu'a l'envoi. Si le document est plus gros, une copie reduite est preparee
+     * (l'original de bonne qualite reste sur le telephone).
+     */
+    fun preparerEnvoi(uris: List<Uri>, pdf: Boolean, sujet: String, parMail: Boolean) {
+        if (uris.isEmpty()) return
+        run("Préparation de l'envoi", bandeau = false) {
+            val e = withContext(Dispatchers.IO) {
+                Export.copiePourEnvoi(ctx, uris, pdf, sujet, reglages.octetsMax, parMail, progress())
+            }
+            if (e.tropGros) say("⚠️ Même réduite au maximum, la copie fait ${com.jmdargere.scansmart.data.fmtBytes(e.octets)}. Essaie d'enlever des pages.")
+            else if (e.reduite) say("📉 Copie réduite à ${com.jmdargere.scansmart.data.fmtBytes(e.octets)} pour l'envoi. L'original de bonne qualité reste sur le téléphone.")
+            envoi = e
         }
     }
 

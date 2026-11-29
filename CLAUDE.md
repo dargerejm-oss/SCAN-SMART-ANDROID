@@ -37,6 +37,15 @@
 - Repris de Clean Smart : sablier `BusyDialog` + `Sablier` (temps restant lissé, avancement qui glisse), `BigButton`,
   `CatTile`, `DoneDialog` (`ui/Components.kt`), couleurs (`ui/Theme.kt`), mise à jour (`data/MiseAJour.kt`).
 
+## Version 1.1 : trois rendus, photos papier, taille seulement à l'envoi
+- Rendus (`data/Reglages.kt`, objet `Rendu`) : Document (net), Naturel (au départ, sans retouche), Photo ; curseur
+  « Doux ↔ Fort » (`contraste` 0..1). `Images.rendu/document/naturel/photo`. Vignettes avec le rendu, appui long = original.
+- ML Kit en `SCANNER_MODE_BASE` (sans son filtre, qui contrastait trop). Mode Photo → appareil photo + `Images.detecterPlusieurs`
+  (couleur de la table prise au bord, taches, plus petit rectangle, ordre de lecture) ; source lue à 4096 px.
+- Enregistrement TOUJOURS en bonne qualité ; Photo = JPEG q95 dans `Pictures/Photos numérisées/`.
+  La taille choisie ne sert qu'à l'envoi : `Export.copiePourEnvoi` (copie réduite dans cache/envoi), `vm.preparerEnvoi`.
+- Mode d'emploi : rubrique « Les photos papier », réglages « Document, Naturel ou Photo » et « Taille pour l'envoi ».
+
 ## Mise à jour depuis l'appli
 - Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
 - Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,

@@ -42,18 +42,38 @@ import com.jmdargere.scansmart.AppViewModel
 import com.jmdargere.scansmart.data.Images
 import com.jmdargere.scansmart.data.Page
 import com.jmdargere.scansmart.data.Reglages
+import com.jmdargere.scansmart.data.Rendu
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlinx.coroutines.launch
 import com.jmdargere.scansmart.data.fmtMo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
-/** Miniatures des pages (gardees en memoire, rafraichies a chaque retouche). */
+/**
+ * Miniatures des pages : la page « naturelle » reduite, puis le rendu choisi applique dessus
+ * (les vignettes montrent tout de suite le resultat). Rafraichies a chaque retouche ou changement de rendu.
+ */
 object Miniatures {
-    private val cache = android.util.LruCache<String, ImageBitmap>(60)
-    fun cle(p: Page) = "${p.id}#${p.version}"
-    fun deja(p: Page): ImageBitmap? = cache.get(cle(p))
-    suspend fun charger(f: File, p: Page, cote: Int = 500): ImageBitmap? = withContext(Dispatchers.IO) {
-        runCatching { Images.lire(f, cote).asImageBitmap().also { cache.put(cle(p), it) } }.getOrNull()
+    private val base = android.util.LruCache<String, android.graphics.Bitmap>(40)
+    private val rendus = android.util.LruCache<String, ImageBitmap>(80)
+    private val originaux = android.util.LruCache<String, ImageBitmap>(40)
+    private fun cleBase(p: Page) = "${p.id}#${p.version}"
+    fun cle(p: Page, r: Reglages) = "${cleBase(p)}#${r.rendu}#${(r.contraste * 100).toInt()}"
+    fun deja(p: Page, r: Reglages): ImageBitmap? = rendus.get(cle(p, r))
+    fun dejaOriginal(p: Page): ImageBitmap? = originaux.get(cleBase(p))
+    private fun lireBase(f: File, p: Page): android.graphics.Bitmap =
+        base.get(cleBase(p)) ?: Images.lire(f, 500).also { base.put(cleBase(p), it) }
+    suspend fun charger(f: File, p: Page, r: Reglages): ImageBitmap? = withContext(Dispatchers.Default) {
+        runCatching { Images.rendu(lireBase(f, p), r.rendu, r.contraste).asImageBitmap().also { rendus.put(cle(p, r), it) } }.getOrNull()
+    }
+    /** La page sans aucune retouche (appui long : avant / apres). */
+    suspend fun original(f: File, p: Page): ImageBitmap? = withContext(Dispatchers.IO) {
+        runCatching { lireBase(f, p).asImageBitmap().also { originaux.put(cleBase(p), it) } }.getOrNull()
     }
 }
 
@@ -84,6 +104,7 @@ fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recad
                 Text("Touche « Scanner » pour commencer.", color = Gris, fontSize = 15.sp)
             }
         }
+        if (pages.isNotEmpty()) item { CarteRendu(vm.reglages) { vm.changerReglages(it) } }
         itemsIndexed(pages, key = { _, p -> p.id }) { i, p ->
             CartePage(vm, p, i, pages.size,
                 monter = { vm.monter(i) }, descendre = { vm.descendre(i) }, tourner = { vm.tourner(i) },
@@ -103,26 +124,28 @@ fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recad
                     Text("Nom du document", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Gris)
                     OutlinedTextField(vm.nom, { vm.nom = it.take(80) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Gap(12)
-                    ChoixFormat(vm.reglages) { vm.changerReglages(it) }
-                    Gap(8)
-                    ChoixCouleur(vm.reglages) { vm.changerReglages(it) }
+                    if (vm.reglages.photos) {
+                        Text("🖼️ Chaque photo est enregistrée à part, en haute qualité, dans la galerie (album « Photos numérisées »).",
+                            color = Texte, fontSize = 15.sp, lineHeight = 20.sp)
+                    } else ChoixFormat(vm.reglages) { vm.changerReglages(it) }
                     Gap(10)
                     Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable(onClick = taille).padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Text("📏", fontSize = 22.sp)
                         Spacer(Modifier.width(8.dp))
-                        Text(if (vm.reglages.tailleMo <= 0f) "Taille : pas de limite" else "Taille maximale : ${fmtMo(vm.reglages.tailleMo)}",
+                        Text(if (vm.reglages.tailleMo <= 0f) "Taille pour l'envoi : pas de limite" else "Taille pour l'envoi : ${fmtMo(vm.reglages.tailleMo)}",
                             fontSize = 16.sp, color = Texte, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                         Text("Changer ›", color = Violet, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                 }
             }
             item {
-                BigButton(if (vm.reglages.pdf) "💾 Enregistrer le PDF" else "💾 Enregistrer les images", color = Vert,
+                BigButton(when { vm.reglages.photos -> "💾 Enregistrer les photos"; vm.reglages.pdf -> "💾 Enregistrer le PDF"; else -> "💾 Enregistrer les images" }, color = Vert,
                     modifier = Modifier.height(64.dp)) { vm.enregistrer() }
             }
             item {
-                Text(if (vm.reglages.pdf) "Toutes les pages vont dans un seul fichier PDF." else "Chaque page devient une image JPEG.",
+                Text((when { vm.reglages.photos -> "Chaque photo devient une image à part."; vm.reglages.pdf -> "Toutes les pages vont dans un seul fichier PDF."; else -> "Chaque page devient une image JPEG." }) +
+                    " La version de bonne qualité reste sur le téléphone ; seule la copie envoyée est réduite.",
                     color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth())
             }
         }
@@ -133,13 +156,30 @@ fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recad
 @Composable
 private fun CartePage(vm: AppViewModel, p: Page, i: Int, n: Int, monter: () -> Unit, descendre: () -> Unit,
                       tourner: () -> Unit, recadrer: () -> Unit, retirer: () -> Unit) {
-    var img by remember(Miniatures.cle(p)) { mutableStateOf(Miniatures.deja(p)) }
-    LaunchedEffect(Miniatures.cle(p)) { if (img == null) img = Miniatures.charger(vm.fichierPage(p), p) }
+    val r = vm.reglages
+    var img by remember(Miniatures.cle(p, r)) { mutableStateOf(Miniatures.deja(p, r)) }
+    LaunchedEffect(Miniatures.cle(p, r)) { if (img == null) img = Miniatures.charger(vm.fichierPage(p), p, r) }
+    // appui long sur la vignette : l'original, pour comparer (avant / apres)
+    var original by remember(p.id, p.version) { mutableStateOf(Miniatures.dejaOriginal(p)) }
+    var montrer by remember { mutableStateOf(false) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
     BoxCard {
         Row {
             Box(Modifier.width(120.dp).height(160.dp).clip(RoundedCornerShape(10.dp)).background(Carte2)
-                .border(1.dp, Carte2, RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
-                img?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth()) }
+                .border(1.dp, Carte2, RoundedCornerShape(10.dp))
+                .pointerInput(p.id, p.version) {
+                    detectTapGestures(onPress = {
+                        if (original == null) scope.launch { original = Miniatures.original(vm.fichierPage(p), p) }
+                        montrer = true
+                        tryAwaitRelease()
+                        montrer = false
+                    })
+                }, contentAlignment = Alignment.Center) {
+                val vue = if (montrer) original ?: img else img
+                vue?.let { Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth()) }
+                if (montrer) Text("Original", color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(4.dp)
+                        .background(Color(0xAA000000), RoundedCornerShape(6.dp)).padding(6.dp, 2.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -184,21 +224,41 @@ fun ChoixFormat(r: Reglages, changer: (Reglages) -> Unit) {
     }
 }
 
-/** Couleurs ou noir et blanc net (plus lisible et plus leger pour du texte). */
+/** Les trois rendus (1.1) : Document (net), Naturel (sans retouche), Photo (photos papier). */
 @Composable
-fun ChoixCouleur(r: Reglages, changer: (Reglages) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        GrosChoix("🎨", "Couleurs", "comme la photo", !r.noirEtBlanc, Modifier.weight(1f)) { changer(r.copy(noirEtBlanc = false)) }
-        GrosChoix("📃", "Noir et blanc", "net et léger", r.noirEtBlanc, Modifier.weight(1f)) { changer(r.copy(noirEtBlanc = true)) }
+fun ChoixRendu(r: Reglages, changer: (Reglages) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        GrosChoix("📄", "Document", "net, pour le texte", r.rendu == Rendu.DOCUMENT, Modifier.weight(1f), 15) { changer(r.copy(rendu = Rendu.DOCUMENT)) }
+        GrosChoix("🎨", "Naturel", "sans retouche", r.rendu == Rendu.NATUREL, Modifier.weight(1f), 15) { changer(r.copy(rendu = Rendu.NATUREL)) }
+        GrosChoix("🖼️", "Photo", "photos papier", r.rendu == Rendu.PHOTO, Modifier.weight(1f), 15) { changer(r.copy(rendu = Rendu.PHOTO)) }
+    }
+}
+
+/** Le rendu, le petit curseur « Doux ↔ Fort » et, pour les photos, le conseil contre les reflets. */
+@Composable
+fun CarteRendu(r: Reglages, changer: (Reglages) -> Unit) {
+    BoxCard {
+        ChoixRendu(r, changer)
+        Gap(6)
+        var c by remember(r.contraste) { mutableFloatStateOf(r.contraste) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Doux", color = Gris, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            Slider(c, { c = it }, onValueChangeFinished = { changer(r.copy(contraste = c)) },
+                modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                colors = SliderDefaults.colors(thumbColor = Violet, activeTrackColor = Violet, inactiveTrackColor = Carte2))
+            Text("Fort", color = Gris, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        }
+        if (r.photos) Text("💡 Sans flash, près d'une fenêtre, pour éviter les reflets.", color = Texte, fontSize = 14.sp)
+        Text("Garde le doigt sur une page pour voir l'original.", color = Gris, fontSize = 13.sp)
     }
 }
 
 @Composable
-private fun GrosChoix(emoji: String, titre: String, sous: String, choisi: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun GrosChoix(emoji: String, titre: String, sous: String, choisi: Boolean, modifier: Modifier, taille: Int = 17, onClick: () -> Unit) {
     Column(modifier.clip(RoundedCornerShape(16.dp)).background(if (choisi) Violet else Carte2).clickable(onClick = onClick)
         .padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(emoji, fontSize = 24.sp)
-        Text((if (choisi) "✓ " else "") + titre, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp,
+        Text((if (choisi) "✓ " else "") + titre, fontWeight = FontWeight.ExtraBold, fontSize = taille.sp, maxLines = 1,
             color = if (choisi) Color.White else Texte)
         Text(sous, fontSize = 13.sp, color = if (choisi) Color(0xE6FFFFFF) else Gris, textAlign = TextAlign.Center)
     }

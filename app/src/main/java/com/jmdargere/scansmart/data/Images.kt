@@ -13,6 +13,7 @@ import java.io.File
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /** Les 4 coins d'une page, en proportions de la photo (0..1) : haut-gauche, haut-droite, bas-droite, bas-gauche. */
 data class Coins(val pts: List<Pair<Float, Float>>) {
@@ -158,37 +159,228 @@ object Images {
     /** Fait tourner aussi les coins memorises (pour que le recadrage suive la rotation). */
     fun tournerCoins(c: Coins): Coins = Coins(c.pts.map { (x, y) -> (1f - y) to x }.let { listOf(it[3], it[0], it[1], it[2]) })
 
+
+    // ================================================================ les trois rendus (1.1)
+
     /**
-     * Noir et blanc net : gris, puis le papier devient bien blanc et l'ecriture bien noire
-     * (on etire entre le 4e et le 85e centieme des gris). Plus lisible, et le fichier est bien plus leger.
+     * Applique le rendu choisi a une page (la page gardee sur le telephone est toujours « naturelle »,
+     * le rendu est fait a l'enregistrement et sur les vignettes). [contraste] : curseur « Doux ↔ Fort », 0..1.
+     * Renvoie [b] lui-meme s'il n'y a rien a changer.
      */
-    fun noirEtBlanc(b: Bitmap): Bitmap {
-        val gris = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
-        Canvas(gris).drawBitmap(b, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(0f) }) })
-        // histogramme sur un echantillon
-        val histo = IntArray(256)
-        val pas = max(1, (b.width * b.height / 200_000))
-        val ligne = IntArray(gris.width)
-        var compte = 0
-        var y = 0
-        while (y < gris.height) {
-            gris.getPixels(ligne, 0, gris.width, 0, y, gris.width, 1)
-            var x = 0
-            while (x < gris.width) { histo[ligne[x] and 255]++; compte++; x += pas }
-            y += pas
+    fun rendu(b: Bitmap, rendu: Int, contraste: Float): Bitmap = when (rendu) {
+        Rendu.DOCUMENT -> document(b, contraste)
+        Rendu.PHOTO -> photo(b, contraste)
+        else -> naturel(b, contraste)
+    }
+
+    /** Histogramme des gris (sur un echantillon) et ses centiemes. */
+    private class Histo(b: Bitmap) {
+        val h = IntArray(256)
+        var n = 0
+        init {
+            val pas = max(1, sqrt(b.width.toDouble() * b.height / 120_000).toInt())
+            val ligne = IntArray(b.width)
+            var y = 0
+            while (y < b.height) {
+                b.getPixels(ligne, 0, b.width, 0, y, b.width, 1)
+                var x = 0
+                while (x < b.width) {
+                    val c = ligne[x]
+                    h[((c shr 16 and 255) * 299 + (c shr 8 and 255) * 587 + (c and 255) * 114) / 1000]++; n++
+                    x += pas
+                }
+                y += pas
+            }
         }
-        fun centieme(p: Double): Int { var s = 0; for (i in 0..255) { s += histo[i]; if (s >= compte * p) return i }; return 255 }
-        val bas = centieme(0.04)
-        val haut = max(centieme(0.85), bas + 40).coerceAtMost(255)
-        val e = 255f / (haut - bas)
-        val cm = ColorMatrix(floatArrayOf(
+        fun centieme(p: Double): Int { var s = 0; for (i in 0..255) { s += h[i]; if (s >= n * p) return i }; return 255 }
+    }
+
+    private fun appliquer(b: Bitmap, cm: ColorMatrix): Bitmap {
+        val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
+        Canvas(out).drawBitmap(b, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG).apply { colorFilter = ColorMatrixColorFilter(cm) })
+        return out
+    }
+
+    /** Etirement lineaire : la valeur [bas] devient 0 et [haut] devient 255. */
+    private fun etirement(bas: Float, haut: Float): ColorMatrix {
+        val e = 255f / (haut - bas).coerceAtLeast(1f)
+        return ColorMatrix(floatArrayOf(
             e, 0f, 0f, 0f, -bas * e,
             0f, e, 0f, 0f, -bas * e,
             0f, 0f, e, 0f, -bas * e,
             0f, 0f, 0f, 1f, 0f))
-        val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
-        Canvas(out).drawBitmap(gris, 0f, 0f, Paint().apply { colorFilter = ColorMatrixColorFilter(cm) })
+    }
+
+    /** Contraste autour du gris moyen (k = 1 : rien ne change). */
+    private fun contrasteMatrice(k: Float): ColorMatrix {
+        val t = 128f * (1f - k)
+        return ColorMatrix(floatArrayOf(
+            k, 0f, 0f, 0f, t,
+            0f, k, 0f, 0f, t,
+            0f, 0f, k, 0f, t,
+            0f, 0f, 0f, 1f, 0f))
+    }
+
+    /**
+     * « Document » : gris, papier bien blanc, ecriture bien noire. Le curseur regle la force :
+     * Doux = presque pas d'etirement, milieu = un peu plus doux que la 1.0 (jugee trop contrastee), Fort = tres net.
+     */
+    fun document(b: Bitmap, contraste: Float): Bitmap {
+        val f = contraste.coerceIn(0f, 1f)
+        val gris = appliquer(b, ColorMatrix().apply { setSaturation(0f) })
+        val h = Histo(gris)
+        val bas = h.centieme(0.005 + 0.05 * f).toFloat()
+        val haut = max(h.centieme(0.97 - 0.2 * f).toFloat(), bas + 40f).coerceAtMost(255f)
+        val out = appliquer(gris, etirement(bas, haut))
         gris.recycle()
         return out
+    }
+
+    /** « Naturel » : la page telle quelle ; le curseur ajoute ou enleve un peu de contraste (milieu = aucune retouche). */
+    fun naturel(b: Bitmap, contraste: Float): Bitmap {
+        val k = 0.8f + 0.4f * contraste.coerceIn(0f, 1f)
+        return if (kotlin.math.abs(k - 1f) < 0.02f) b else appliquer(b, contrasteMatrice(k))
+    }
+
+    /**
+     * « Photo » : pour les photos papier. Niveaux remis doucement (moitie d'un etirement 0,5 % - 99,5 %),
+     * couleurs un peu ravivees, contraste regle par le curseur (plus leger que pour un document).
+     */
+    fun photo(b: Bitmap, contraste: Float): Bitmap {
+        val h = Histo(b)
+        val bas = h.centieme(0.005) * 0.5f
+        val haut = 255f - (255f - h.centieme(0.995)) * 0.5f
+        val cm = etirement(bas, max(haut, bas + 60f))
+        cm.postConcat(ColorMatrix().apply { setSaturation(1.08f) })
+        cm.postConcat(contrasteMatrice(0.85f + 0.3f * contraste.coerceIn(0f, 1f)))
+        return appliquer(b, cm)
+    }
+
+    // ================================================================ plusieurs photos papier (1.1)
+
+    /**
+     * Plusieurs tirages poses sur une table : la couleur de la table est prise sur le bord de la photo ;
+     * tout ce qui est relie au bord et ressemble a la table est le fond. Le reste forme des taches :
+     * chaque grande tache a peu pres rectangulaire est une photo, dont on prend le plus petit rectangle qui l'entoure.
+     * Ordre : de haut en bas, puis de gauche a droite. Rien de net : la detection simple (une seule feuille).
+     */
+    fun detecterPlusieurs(b: Bitmap): List<Coins> {
+        val k = 420f / max(b.width, b.height)
+        val w = (b.width * k).roundToInt().coerceAtLeast(16)
+        val h = (b.height * k).roundToInt().coerceAtLeast(16)
+        val petit = Bitmap.createScaledBitmap(b, w, h, true)
+        val px = IntArray(w * h)
+        petit.getPixels(px, 0, w, 0, 0, w, h)
+        if (petit !== b) petit.recycle()
+        val n = w * h
+        // couleur de la table : mediane des pixels du bord (3 pixels)
+        val bord = ArrayList<Int>()
+        for (y in 0 until h) for (x in 0 until w) if (x < 3 || y < 3 || x >= w - 3 || y >= h - 3) bord += px[y * w + x]
+        fun med(dec: Int) = bord.map { it shr dec and 255 }.sorted()[bord.size / 2]
+        val fr = med(16); val fg = med(8); val fb = med(0)
+        val dist = IntArray(n) { i ->
+            val c = px[i]
+            kotlin.math.abs((c shr 16 and 255) - fr) + kotlin.math.abs((c shr 8 and 255) - fg) + kotlin.math.abs((c and 255) - fb)
+        }
+        val dBord = bord.map { c ->
+            kotlin.math.abs((c shr 16 and 255) - fr) + kotlin.math.abs((c shr 8 and 255) - fg) + kotlin.math.abs((c and 255) - fb)
+        }.sorted()
+        val seuil = max(45, dBord[(dBord.size * 0.9).toInt().coerceAtMost(dBord.size - 1)] + 20)
+        // le fond : ce qui ressemble a la table et touche le bord (les trous dans les photos restent dans les photos)
+        val fond = BooleanArray(n)
+        val pile = IntArray(n)
+        var haut = 0
+        for (i in 0 until n) {
+            val x = i % w; val y = i / w
+            if ((x == 0 || y == 0 || x == w - 1 || y == h - 1) && dist[i] < seuil) { fond[i] = true; pile[haut++] = i }
+        }
+        while (haut > 0) {
+            val p = pile[--haut]; val x = p % w; val y = p / w
+            fun voir(q: Int) { if (!fond[q] && dist[q] < seuil) { fond[q] = true; pile[haut++] = q } }
+            if (x > 0) voir(p - 1); if (x < w - 1) voir(p + 1); if (y > 0) voir(p - w); if (y < h - 1) voir(p + w)
+        }
+        // les taches (le reste)
+        val etiq = IntArray(n)
+        val trouvees = ArrayList<Pair<Coins, Pair<Float, Float>>>()
+        var num = 0
+        for (dep in 0 until n) {
+            if (fond[dep] || etiq[dep] != 0) continue
+            num++
+            haut = 0; pile[haut++] = dep; etiq[dep] = num
+            val membres = ArrayList<Int>()
+            while (haut > 0) {
+                val p = pile[--haut]; membres += p
+                val x = p % w; val y = p / w
+                fun voir(q: Int) { if (!fond[q] && etiq[q] == 0) { etiq[q] = num; pile[haut++] = q } }
+                if (x > 0) voir(p - 1); if (x < w - 1) voir(p + 1); if (y > 0) voir(p - w); if (y < h - 1) voir(p + w)
+            }
+            if (membres.size < n * 0.015 || membres.size > n * 0.97) continue
+            // contour de la tache, puis le plus petit rectangle qui l'entoure
+            val contour = ArrayList<Pair<Float, Float>>()
+            for (p in membres) {
+                val x = p % w; val y = p / w
+                if (x == 0 || y == 0 || x == w - 1 || y == h - 1 || etiq[p - 1] != num || etiq[p + 1] != num || etiq[p - w] != num || etiq[p + w] != num) {
+                    contour += x.toFloat() to y.toFloat(); contour += x + 1f to y.toFloat()
+                    contour += x.toFloat() to y + 1f; contour += x + 1f to y + 1f
+                }
+            }
+            val rect = plusPetitRectangle(contour) ?: continue
+            val aireRect = kotlin.math.abs(aire(rect))
+            if (aireRect <= 0f || membres.size / aireRect < 0.72f) continue      // pas assez rectangulaire
+            val cx = rect.map { it.first }.average().toFloat(); val cy = rect.map { it.second }.average().toFloat()
+            trouvees += Coins(ordonner(rect).map { (it.first / w).coerceIn(0f, 1f) to (it.second / h).coerceIn(0f, 1f) }) to (cx / w to cy / h)
+        }
+        if (trouvees.isEmpty()) return listOf(detecter(b))
+        // de haut en bas (par rangees), puis de gauche a droite
+        return trouvees.sortedWith(compareBy({ (it.second.second * 4).toInt() }, { it.second.first })).map { it.first }
+    }
+
+    private fun aire(p: List<Pair<Float, Float>>): Float {
+        var s = 0f
+        for (i in p.indices) { val a = p[i]; val c = p[(i + 1) % p.size]; s += a.first * c.second - c.first * a.second }
+        return s / 2f
+    }
+
+    /** Coins dans l'ordre haut-gauche, haut-droite, bas-droite, bas-gauche. */
+    private fun ordonner(p: List<Pair<Float, Float>>): List<Pair<Float, Float>> {
+        val cx = p.map { it.first }.average(); val cy = p.map { it.second }.average()
+        val tri = p.sortedBy { kotlin.math.atan2(it.second - cy, it.first - cx) }   // sens des aiguilles d'une montre (y vers le bas)
+        val debut = tri.indices.minBy { tri[it].first + tri[it].second }
+        return List(4) { tri[(debut + it) % 4] }
+    }
+
+    /** Enveloppe convexe (chaine monotone) puis le rectangle de plus petite aire (calipers tournants). */
+    private fun plusPetitRectangle(pts: List<Pair<Float, Float>>): List<Pair<Float, Float>>? {
+        val s = pts.distinct().sortedWith(compareBy({ it.first }, { it.second }))
+        if (s.size < 3) return null
+        fun croix(o: Pair<Float, Float>, a: Pair<Float, Float>, c: Pair<Float, Float>) =
+            (a.first - o.first) * (c.second - o.second) - (a.second - o.second) * (c.first - o.first)
+        val bas = ArrayList<Pair<Float, Float>>()
+        for (p in s) { while (bas.size >= 2 && croix(bas[bas.size - 2], bas[bas.size - 1], p) <= 0) bas.removeAt(bas.size - 1); bas += p }
+        val hautL = ArrayList<Pair<Float, Float>>()
+        for (p in s.asReversed()) { while (hautL.size >= 2 && croix(hautL[hautL.size - 2], hautL[hautL.size - 1], p) <= 0) hautL.removeAt(hautL.size - 1); hautL += p }
+        val env = bas.dropLast(1) + hautL.dropLast(1)
+        if (env.size < 3) return null
+        var meilleur: List<Pair<Float, Float>>? = null
+        var meilleureAire = Float.MAX_VALUE
+        for (i in env.indices) {
+            val a = env[i]; val c = env[(i + 1) % env.size]
+            val lx = c.first - a.first; val ly = c.second - a.second
+            val l = hypot(lx, ly); if (l < 1e-3f) continue
+            val ux = lx / l; val uy = ly / l          // direction du cote
+            val vx = -uy; val vy = ux                  // perpendiculaire
+            var minU = Float.MAX_VALUE; var maxU = -Float.MAX_VALUE; var minV = Float.MAX_VALUE; var maxV = -Float.MAX_VALUE
+            for (p in env) {
+                val u = p.first * ux + p.second * uy; val v = p.first * vx + p.second * vy
+                if (u < minU) minU = u; if (u > maxU) maxU = u; if (v < minV) minV = v; if (v > maxV) maxV = v
+            }
+            val ar = (maxU - minU) * (maxV - minV)
+            if (ar < meilleureAire) {
+                meilleureAire = ar
+                fun pt(u: Float, v: Float) = (u * ux + v * vx) to (u * uy + v * vy)
+                meilleur = listOf(pt(minU, minV), pt(maxU, minV), pt(maxU, maxV), pt(minU, maxV))
+            }
+        }
+        return meilleur
     }
 }

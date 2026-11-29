@@ -54,7 +54,7 @@ class Document(ctx: Context) {
 
     /** Recadre a partir de la photo d'origine. */
     fun recadrer(p: Page, c: Coins): Page {
-        val o = Images.lire(origine(p))
+        val o = Images.lire(origine(p), 4096)
         val r = Images.redresser(o, c)
         Images.ecrire(r, page(p))
         fichierCoins(p).writeText(c.texte())
@@ -66,7 +66,7 @@ class Document(ctx: Context) {
     fun tourner(p: Page): Page {
         for (f in listOf(page(p), origine(p))) {
             if (!f.exists()) continue
-            val b = Images.lire(f)
+            val b = Images.lire(f, if (f == page(p)) Images.COTE_MAX else 4096)
             val t = Images.tourner(b)
             Images.ecrire(t, f, if (f == page(p)) 92 else 90)
             t.recycle(); b.recycle()

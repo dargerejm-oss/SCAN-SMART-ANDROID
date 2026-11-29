@@ -110,12 +110,16 @@ fun ScanSmartApp(vm: AppViewModel) {
         }
     }
     fun scanner() {
+        // Photos papier : l'appareil photo, puis Scan Smart trouve chaque tirage pose sur la table
+        if (vm.reglages.photos) { prendrePhoto(); return }
         val act = ctx as? Activity ?: return
         val options = GmsDocumentScannerOptions.Builder()
             .setGalleryImportAllowed(true)
             .setPageLimit(100)
             .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
-            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            // 1.1 : mode de base (recadrage, rotation) SANS les filtres de Google : l'image reste naturelle,
+            // c'est Scan Smart qui applique le rendu choisi (Document / Naturel / Photo)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_BASE)
             .build()
         GmsDocumentScanning.getClient(options).getStartScanIntent(act)
             .addOnSuccessListener { scanner.launch(IntentSenderRequest.Builder(it).build()) }
@@ -193,8 +197,16 @@ fun ScanSmartApp(vm: AppViewModel) {
             }
         }
     }
-    vm.resultat?.takeIf { vm.busy == null && vm.done == null }?.let { r ->
-        ResultatDialog(r, onNouveau = { vm.nouveauDocument(); ecran = Ecran.ACCUEIL }) { vm.resultat = null }
+    vm.resultat?.takeIf { vm.busy == null && vm.done == null && vm.envoi == null }?.let { r ->
+        ResultatDialog(r, vm.reglages.tailleMo,
+            envoyer = { mail -> vm.preparerEnvoi(r.uris, r.pdf, r.nom.substringBeforeLast(".pdf").substringBeforeLast(".jpg"), mail) },
+            onNouveau = { vm.nouveauDocument(); ecran = Ecran.ACCUEIL }) { vm.resultat = null }
+    }
+    vm.envoi?.let { e ->
+        LaunchedEffect(e) {
+            if (e.parMail) Partage.envoyerMail(ctx, e.uris, e.pdf, e.sujet) else Partage.partager(ctx, e.uris, e.pdf, e.sujet)
+            vm.envoi = null
+        }
     }
     vm.message?.let { m ->
         LaunchedEffect(m) { Toast.makeText(ctx, m, Toast.LENGTH_LONG).show(); vm.message = null }
@@ -248,15 +260,17 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, continue
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CatTile("🖼️", "Photos de la galerie", "Transformer des photos en document", "", "", Pourpre,
                     Modifier.weight(1f), onClick = galerie)
-                CatTile("⚙️", "Taille maximale", if (vm.reglages.tailleMo <= 0f) "Pas de limite" else fmtMo(vm.reglages.tailleMo) + " par envoi",
+                CatTile("⚙️", "Taille pour l'envoi", if (vm.reglages.tailleMo <= 0f) "Pas de limite" else fmtMo(vm.reglages.tailleMo) + " par mail",
                     "", "", Turquoise, Modifier.weight(1f), onClick = reglages)
             }
         }
         if (vm.documents.isNotEmpty()) {
             item { SectionTitle("📂 Mes documents") }
-            items(vm.documents, key = { it.uri.toString() }) { d -> LigneDocument(d) }
+            items(vm.documents, key = { it.uri.toString() }) { d ->
+                LigneDocument(d) { mail -> vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), mail) }
+            }
             item {
-                Text("Ils sont rangés dans le téléphone : Documents › Scan Smart (PDF) et Images › Scan Smart (JPEG).",
+                Text("Ils sont gardés en bonne qualité dans le téléphone : Documents › Scan Smart (PDF), albums « Scan Smart » et « Photos numérisées » de la galerie (images). Seule la copie envoyée est réduite.",
                     color = Gris, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
             }
         }
@@ -273,7 +287,7 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, continue
 }
 
 @Composable
-fun LigneDocument(d: DocEnregistre) {
+fun LigneDocument(d: DocEnregistre, envoyer: (parMail: Boolean) -> Unit) {
     val ctx = LocalContext.current
     val date = remember(d.date) { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(d.date)) }
     BoxCard(onClick = { Partage.ouvrir(ctx, d.uri, d.pdf) }) {
@@ -285,11 +299,11 @@ fun LigneDocument(d: DocEnregistre) {
                 Text("${fmtBytes(d.octets)} · $date", color = Gris, fontSize = 13.sp)
             }
             Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Violet)
-                .clickable { Partage.envoyerMail(ctx, listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.')) },
+                .clickable { envoyer(true) },
                 contentAlignment = Alignment.Center) { Text("✉️", fontSize = 24.sp) }
             Spacer(Modifier.width(8.dp))
             Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Carte2)
-                .clickable { Partage.partager(ctx, listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.')) },
+                .clickable { envoyer(false) },
                 contentAlignment = Alignment.Center) { Text("📤", fontSize = 24.sp) }
         }
     }
@@ -297,11 +311,11 @@ fun LigneDocument(d: DocEnregistre) {
 
 // ==================================================================== reglages
 
-/** Taille maximale : 1 / 2 / 5 / 10 Mo, une autre valeur, ou pas de limite. */
+/** Taille pour l'envoi : 1 / 2 / 5 / 10 Mo, une autre valeur, ou pas de limite (1.1 : seule la copie envoyee est reduite). */
 @Composable
 fun ChoixTaille(r: Reglages, changer: (Reglages) -> Unit) {
-    Text("Taille maximale d'un envoi", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
-    Text("Le PDF (ou les images) est réduit pour ne pas dépasser cette taille. 2 Mo passe par tous les mails.",
+    Text("Taille pour l'envoi", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
+    Text("Quand tu envoies par mail ou WhatsApp, une copie est réduite à cette taille (2 Mo passe par tous les mails). La version de bonne qualité reste toujours dans le téléphone.",
         color = Gris, fontSize = 14.sp, lineHeight = 19.sp)
     Gap(10)
     val choix = listOf(1f, 2f, 5f, 10f)
@@ -345,9 +359,9 @@ fun ReglagesEcran(vm: AppViewModel) {
         }
         item {
             BoxCard {
-                Text("Couleurs", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
+                Text("Rendu des pages", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
                 Gap(8)
-                ChoixCouleur(vm.reglages) { vm.changerReglages(it) }
+                ChoixRendu(vm.reglages) { vm.changerReglages(it) }
             }
         }
     }
@@ -356,9 +370,8 @@ fun ReglagesEcran(vm: AppViewModel) {
 // ==================================================================== apres l'enregistrement
 
 @Composable
-fun ResultatDialog(r: Resultat, onNouveau: () -> Unit, onClose: () -> Unit) {
+fun ResultatDialog(r: Resultat, taille: Float, envoyer: (parMail: Boolean) -> Unit, onNouveau: () -> Unit, onClose: () -> Unit) {
     val ctx = LocalContext.current
-    val sujet = r.nom.substringBeforeLast(".pdf").substringBeforeLast(".jpg")
     Dialog(onDismissRequest = onClose) {
         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Carte)) {
             Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -366,18 +379,15 @@ fun ResultatDialog(r: Resultat, onNouveau: () -> Unit, onClose: () -> Unit) {
                 Text("C'est enregistré !", fontWeight = FontWeight.Black, fontSize = 22.sp, color = Vert)
                 Gap(6)
                 Text(r.nom, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Texte, textAlign = TextAlign.Center)
-                Text("${pluriel(r.pages, "page")} · ${fmtBytes(r.octets)}", color = Gris, fontSize = 15.sp)
-                Text(if (r.pdf) "Rangé dans Documents › Scan Smart" else "Rangé dans Images › Scan Smart (aussi dans la galerie)",
+                Text("${pluriel(r.pages, if (r.ou.contains("Photos")) "photo" else "page")} · ${fmtBytes(r.octets)}", color = Gris, fontSize = 15.sp)
+                Text("Version de bonne qualité gardée dans : ${r.ou}", color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
+                Gap(4)
+                Text("Pour l'envoi, une copie plus légère est préparée toute seule (${if (taille <= 0f) "sans limite" else fmtMo(taille)}).",
                     color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
-                if (r.tropGros) {
-                    Gap(6)
-                    Text("⚠️ Même réduit au maximum, c'est un peu plus gros que la taille choisie. Essaie le noir et blanc, ou enlève des pages.",
-                        color = Orange, fontSize = 14.sp, textAlign = TextAlign.Center)
-                }
                 Gap(14)
-                BigButton("✉️ Envoyer par mail", color = Violet) { Partage.envoyerMail(ctx, r.uris, r.pdf, sujet) }
+                BigButton("✉️ Envoyer par mail", color = Violet) { envoyer(true) }
                 Gap(8)
-                BigButton("📤 Partager (WhatsApp, Drive…)", color = Turquoise) { Partage.partager(ctx, r.uris, r.pdf, sujet) }
+                BigButton("📤 Partager (WhatsApp, Drive…)", color = Turquoise) { envoyer(false) }
                 Gap(8)
                 BigButton("👁️ Ouvrir", color = Carte2) { Partage.ouvrir(ctx, r.uris[0], r.pdf) }
                 Gap(8)
