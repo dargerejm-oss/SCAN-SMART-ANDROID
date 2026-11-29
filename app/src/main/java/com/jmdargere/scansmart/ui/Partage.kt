@@ -1,0 +1,60 @@
+package com.jmdargere.scansmart.ui
+
+import android.content.ClipData
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+
+/** Ouvrir, partager, envoyer par mail un document enregistre. */
+object Partage {
+
+    private fun mime(pdf: Boolean) = if (pdf) "application/pdf" else "image/jpeg"
+
+    fun ouvrir(ctx: Context, uri: Uri, pdf: Boolean) {
+        val i = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime(pdf)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        runCatching { ctx.startActivity(i) }.onFailure {
+            Toast.makeText(ctx, "Aucune appli pour ouvrir ce fichier sur ce téléphone.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun envoi(uris: List<Uri>, pdf: Boolean, sujet: String): Intent {
+        val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
+                else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+        i.type = mime(pdf)
+        i.putExtra(Intent.EXTRA_SUBJECT, sujet)
+        i.clipData = ClipData.newRawUri(sujet, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        return i
+    }
+
+    /** Toutes les applis (WhatsApp, Drive, Messages...). */
+    fun partager(ctx: Context, uris: List<Uri>, pdf: Boolean, sujet: String) {
+        if (uris.isEmpty()) return
+        runCatching { ctx.startActivity(Intent.createChooser(envoi(uris, pdf, sujet), "Envoyer avec…")) }
+    }
+
+    /** Seulement les applis de mail (Gmail, Outlook...) ; s'il n'y en a pas, toutes les applis. */
+    fun envoyerMail(ctx: Context, uris: List<Uri>, pdf: Boolean, sujet: String) {
+        if (uris.isEmpty()) return
+        // les applis de mail du telephone (celles qui savent ouvrir un lien « mailto: »)
+        // on vise directement leur fenetre « nouveau mail » (sinon Gmail propose aussi « Chat »)
+        val pm = ctx.packageManager
+        val intents = pm.queryIntentActivities(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")), 0)
+            .distinctBy { it.activityInfo.packageName }
+            .mapNotNull { ri ->
+                val a = ri.activityInfo
+                envoi(uris, pdf, sujet).setClassName(a.packageName, a.name).takeIf { it.resolveActivity(pm) != null }
+                    ?: envoi(uris, pdf, sujet).setPackage(a.packageName).takeIf { it.resolveActivity(pm) != null }
+            }
+        val ok = runCatching {
+            when (intents.size) {
+                0 -> error("aucune appli de mail")
+                1 -> ctx.startActivity(intents[0])
+                else -> ctx.startActivity(Intent.createChooser(intents[0], "Envoyer par mail avec…")
+                    .putExtra(Intent.EXTRA_INITIAL_INTENTS, intents.drop(1).toTypedArray()))
+            }
+        }.isSuccess
+        if (!ok) partager(ctx, uris, pdf, sujet)
+    }
+}

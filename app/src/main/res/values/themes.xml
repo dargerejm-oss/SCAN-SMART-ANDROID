@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="sx_fond">#F4F6FB</color>
+    <color name="sx_bleu">#0D47A1</color>
+    <style name="ScanSmartTheme" parent="@android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/sx_fond</item>
+        <item name="android:statusBarColor">@color/sx_bleu</item>
+        <item name="android:navigationBarColor">@color/sx_fond</item>
+        <item name="android:colorAccent">@color/sx_bleu</item>
+    </style>
+</resources>

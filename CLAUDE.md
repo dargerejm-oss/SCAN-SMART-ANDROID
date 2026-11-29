@@ -1,0 +1,67 @@
+# Consignes pour Claude — SCAN SMART
+
+> **RÈGLE N° 1 : ÉCRIRE UNIQUEMENT EN FRANÇAIS**, y compris les messages pendant le travail.
+
+## L'appli
+- Android natif : **Kotlin + Jetpack Compose** (pas de WebView). Package `com.jmdargere.scansmart`, minSdk 30.
+- Scanner de documents du type CamScanner, pour des gens peu à l'aise avec la technique.
+  Doit rester **très simple**, comme Clean Smart (`Documents/CLEAN_SMART`, qui sert de modèle) : bandeau bleu,
+  grosses tuiles de couleur, gros boutons lisibles, peu d'options, on tutoie l'utilisateur.
+- Ne publier (git push) qu'à la fin d'un lot de travail, quand l'utilisateur le demande.
+- Jamais de suppression directe des fichiers de l'utilisateur. Les pages du document en cours sont des fichiers de
+  travail internes (`files/doc/`) : elles ne sont oubliées que par « Nouveau document » (avec confirmation si pas enregistré).
+- Code : `data/` (moteur), `AppViewModel.kt`, `ui/` (écrans).
+
+## Version 1.0 (première version)
+- Accueil (`Accueil` dans `ui/App.kt`) : bandeau orange de mise à jour, « Continuer mon document » (bleu),
+  grande tuile verte « Scanner un document », « Photos de la galerie » (violet), « Taille maximale » (turquoise),
+  « Mes documents » (ouvrir, ✉️ mail, 📤 partager), mode d'emploi, « Vérifier les mises à jour ».
+- Scanner : ML Kit Document Scanner (`play-services-mlkit-document-scanner`, mode FULL, import galerie permis, 100 pages).
+  Le module est téléchargé par les services Google la 1re fois, ensuite il marche sans Internet.
+  S'il n'est pas disponible : appareil photo (`TakePicture` + FileProvider) puis détection maison.
+- Détection maison (`data/Images.kt`, `Images.detecter`) : photo réduite à 320 px, seuil d'Otsu, plus grande tache claire,
+  4 points extrêmes = coins. Redressement par `Matrix.setPolyToPoly` (`Images.redresser`). Utilisée pour les photos de la
+  galerie et l'appareil photo de secours ; une seule photo importée ouvre directement le recadrage.
+- Document en cours (`data/Document.kt`) : `files/doc/<id>.jpg` (page prête), `<id>_o.jpg` (photo d'origine, pour recadrer),
+  `<id>.coins`, `ordre.txt`. Gardé si l'appli est fermée ; « déjà enregistré ? » et le nom dans les préférences `document`.
+- Écran « Mon document » (`ui/Pages.kt`) : par page Monter / Baisser / Tourner / Recadrer / Retirer (« Remettre » fixé en haut),
+  puis nom (« Scan du JJ-MM-AAAA à HHhMM »), PDF ou JPEG, Couleurs ou Noir et blanc, taille maximale, « Enregistrer ».
+- Recadrage à la main (`ui/Recadrage.kt`) : 4 ronds jaunes à faire glisser, « Trouver » (détection), « Tout », « Valider ».
+- Enregistrement (`data/Export.kt`) : PDF écrit à la main (une image JPEG /DCTDecode par page, largeur A4) → taille exacte.
+  Compression : 1er essai 2200 px qualité 85 ; si trop gros, baisse de qualité puis du nombre de points (au plus 6 essais),
+  cible 95 % de la limite. PDF dans `Documents/Scan Smart/`, JPEG dans `Pictures/Scan Smart/` (MediaStore, sans permission).
+  Noir et blanc net : gris puis étirement entre le 4e et le 85e centième (`Images.noirEtBlanc`).
+- Envoi par mail (`ui/Partage.kt`) : vise directement la fenêtre « nouveau mail » des applis qui ouvrent `mailto:` ;
+  sinon partage normal.
+- Réglages (`data/Reglages.kt`) : taille max (2 Mo par défaut, 0 = sans limite), PDF/JPEG, noir et blanc.
+- Repris de Clean Smart : sablier `BusyDialog` + `Sablier` (temps restant lissé, avancement qui glisse), `BigButton`,
+  `CatTile`, `DoneDialog` (`ui/Components.kt`), couleurs (`ui/Theme.kt`), mise à jour (`data/MiseAJour.kt`).
+
+## Mise à jour depuis l'appli
+- Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
+- Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,
+  `MiseAJour.Recepteur`) ; repli sur le navigateur si ça échoue.
+
+## Mode d'emploi
+- PDF intégré `app/src/main/assets/manuel_fr.pdf`, affiché dans l'appli (`ui/Manual.kt`).
+- Pour le modifier : éditer `store/manuel/make_manual.py` puis `python store/manuel/make_manual.py` (reportlab + pillow).
+  Pas d'emoji au milieu d'une étape (reportlab les dessine en carrés).
+
+## Construire et tester en local
+- `JAVA_HOME` = `C:/Program Files/Android/Android Studio/jbr`, `ANDROID_HOME` = `%LOCALAPPDATA%/Android/Sdk`,
+  Gradle 9.6.0 de `~/.gradle/wrapper/dists` (`gradle assembleRelease`).
+- Clé de test jetable (`KEYSTORE_FILE` / `KEYSTORE_PASSWORD`, alias `scansmart`) pour l'émulateur seulement ; il faut alors
+  désinstaller l'appli avant d'installer la vraie version (signature différente).
+- Émulateur : AVD `Medium_Phone_API_37.0`, `adb -s emulator-5554`. Tester l'APK « release » : la version debug est très
+  lente sur l'émulateur (faux gels « ne répond pas »). Dans Bash : `MSYS_NO_PATHCONV=1` pour les chemins `/sdcard`.
+- Sur l'émulateur, le bouton galerie du scanner de Google permet de lui donner une photo de document.
+
+## Publication
+- GitHub construit l'APK signé à chaque envoi sur `main` (`.github/workflows/build.yml`).
+- Clé de signature privée dans les secrets GitHub `KEYSTORE_B64` et `KEYSTORE_PASSWORD` (jamais dans le dépôt).
+  Copie de la clé hors du dépôt : `Documents/SCAN_SMART_CLE/` (à garder précieusement : sans elle, plus de mise à jour).
+- Augmenter `versionCode` et `versionName` dans `app/build.gradle` à chaque nouvelle version.
+- Lien : https://github.com/dargerejm-oss/SCAN-SMART-ANDROID/releases/latest/download/SCAN_SMART.apk
+
+## Style des réponses
+- Expliquer simplement, sans jargon ; l'utilisateur teste sur son téléphone Android.

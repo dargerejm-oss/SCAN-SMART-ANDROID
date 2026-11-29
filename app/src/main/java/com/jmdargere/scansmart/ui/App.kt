@@ -1,0 +1,389 @@
+package com.jmdargere.scansmart.ui
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.content.FileProvider
+import com.google.mlkit.vision.documentscanner.GmsDocumentScannerOptions
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanning
+import com.google.mlkit.vision.documentscanner.GmsDocumentScanningResult
+import com.jmdargere.scansmart.AppViewModel
+import com.jmdargere.scansmart.BuildConfig
+import com.jmdargere.scansmart.data.DocEnregistre
+import com.jmdargere.scansmart.data.MiseAJour
+import com.jmdargere.scansmart.data.Reglages
+import com.jmdargere.scansmart.data.Resultat
+import com.jmdargere.scansmart.data.fmtBytes
+import com.jmdargere.scansmart.data.fmtMo
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/** Les ecrans de l'appli. */
+enum class Ecran { ACCUEIL, PAGES, RECADRER, MANUEL, REGLAGES }
+
+@Composable
+fun ScanSmartApp(vm: AppViewModel) {
+    val ctx = LocalContext.current
+    var ecran by rememberSaveable { mutableStateOf(Ecran.ACCUEIL) }
+    var pageARecadrer by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirm by remember { mutableStateOf<Confirm?>(null) }
+    var choixTaille by remember { mutableStateOf(false) }
+
+    fun recadrer(id: String) { pageARecadrer = id; ecran = Ecran.RECADRER }
+
+    // ---------------------------------------------------------------- appareil photo de secours
+    var photoEnCours by rememberSaveable { mutableStateOf<String?>(null) }
+    val appareil = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val chemin = photoEnCours
+        if (ok && chemin != null) {
+            val f = File(chemin)
+            vm.ajouterPhotos(listOf(Uri.fromFile(f))) { recadrer(it.id) }
+            ecran = Ecran.PAGES
+        }
+    }
+    fun prendrePhoto() {
+        val f = File(ctx.cacheDir, "photo_${System.currentTimeMillis()}.jpg")
+        photoEnCours = f.absolutePath
+        val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fichiers", f)
+        runCatching { appareil.launch(uri) }.onFailure {
+            Toast.makeText(ctx, "Pas d'appareil photo disponible.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    // ---------------------------------------------------------------- scanner de Google
+    val scanner = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            val res = GmsDocumentScanningResult.fromActivityResultIntent(r.data)
+            val uris = res?.pages?.map { it.imageUri }.orEmpty()
+            if (uris.isNotEmpty()) { vm.ajouterScans(uris); ecran = Ecran.PAGES }
+        }
+    }
+    fun scanner() {
+        val act = ctx as? Activity ?: return
+        val options = GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true)
+            .setPageLimit(100)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_FULL)
+            .build()
+        GmsDocumentScanning.getClient(options).getStartScanIntent(act)
+            .addOnSuccessListener { scanner.launch(IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener {
+                // pas de services Google (ou module pas encore installe, sans Internet) : appareil photo + detection maison
+                vm.message = "Le scanner de Google n'est pas disponible : on prend une photo, et Scan Smart trouve les bords."
+                prendrePhoto()
+            }
+    }
+
+    // ---------------------------------------------------------------- galerie
+    val galerie = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris ->
+        if (uris.isNotEmpty()) { vm.ajouterPhotos(uris) { recadrer(it.id) }; ecran = Ecran.PAGES }
+    }
+    fun galerie() = galerie.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+
+    /** Nouveau document : on demande seulement si des pages ne sont pas encore enregistrees. */
+    fun nouveau(ensuite: () -> Unit) {
+        if (vm.pages.isNotEmpty() && vm.modifie) {
+            confirm = Confirm("Commencer un nouveau document ?",
+                "Le document en cours (${pluriel(vm.pages.size, "page")}) n'est pas encore enregistré : ses pages seront oubliées.",
+                "Nouveau document") { vm.nouveauDocument(); ensuite() }
+        } else { vm.nouveauDocument(); ensuite() }
+    }
+
+    BackHandler(ecran != Ecran.ACCUEIL) {
+        ecran = if (ecran == Ecran.RECADRER) Ecran.PAGES else Ecran.ACCUEIL
+    }
+
+    Column(Modifier.fillMaxSize().background(Fond)) {
+        // bandeau bleu (comme Clean Smart)
+        Bandeau(
+            titre = when (ecran) {
+                Ecran.ACCUEIL -> "Scan Smart"
+                Ecran.PAGES -> "Mon document"
+                Ecran.RECADRER -> "Recadrer la page"
+                Ecran.MANUEL -> "Mode d'emploi"
+                Ecran.REGLAGES -> "Réglages"
+            },
+            retour = if (ecran == Ecran.ACCUEIL) null else ({ ecran = if (ecran == Ecran.RECADRER) Ecran.PAGES else Ecran.ACCUEIL }),
+        )
+        Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding()) {
+            when (ecran) {
+                Ecran.ACCUEIL -> Accueil(vm,
+                    scanner = { nouveau { scanner() } },
+                    galerie = { nouveau { galerie() } },
+                    continuer = { ecran = Ecran.PAGES },
+                    manuel = { ecran = Ecran.MANUEL },
+                    reglages = { ecran = Ecran.REGLAGES })
+                Ecran.PAGES -> PagesEcran(vm,
+                    scanner = { scanner() },
+                    galerie = { galerie() },
+                    recadrer = { recadrer(it) },
+                    taille = { choixTaille = true })
+                Ecran.RECADRER -> {
+                    val p = vm.pages.firstOrNull { it.id == pageARecadrer }
+                    if (p == null) LaunchedEffect(Unit) { ecran = Ecran.PAGES }
+                    else Recadrage(vm, p) { ecran = Ecran.PAGES }
+                }
+                Ecran.MANUEL -> Manual()
+                Ecran.REGLAGES -> ReglagesEcran(vm)
+            }
+        }
+    }
+
+    vm.busy?.let { BusyDialog(it) }
+    vm.done?.let { DoneDialog(it) { vm.done = null } }
+    confirm?.let { ConfirmDialog(it) { confirm = null } }
+    if (choixTaille) Dialog(onDismissRequest = { choixTaille = false }) {
+        Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Carte)) {
+            Column(Modifier.padding(20.dp)) {
+                ChoixTaille(vm.reglages) { vm.changerReglages(it) }
+                Gap(10)
+                BigButton("OK", color = Vert) { choixTaille = false }
+            }
+        }
+    }
+    vm.resultat?.takeIf { vm.busy == null && vm.done == null }?.let { r ->
+        ResultatDialog(r, onNouveau = { vm.nouveauDocument(); ecran = Ecran.ACCUEIL }) { vm.resultat = null }
+    }
+    vm.message?.let { m ->
+        LaunchedEffect(m) { Toast.makeText(ctx, m, Toast.LENGTH_LONG).show(); vm.message = null }
+    }
+}
+
+/** Bandeau bleu du haut, avec la fleche de retour. */
+@Composable
+fun Bandeau(titre: String, retour: (() -> Unit)?) {
+    Row(Modifier.fillMaxWidth().background(Bleu).statusBarsPadding().height(60.dp).padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        if (retour != null) {
+            Box(Modifier.size(48.dp).clip(RoundedCornerShape(24.dp)).clickable(onClick = retour), contentAlignment = Alignment.Center) {
+                Text("←", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+            }
+        } else Spacer(Modifier.width(12.dp))
+        Text(titre, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+    }
+}
+
+fun pluriel(n: Int, mot: String) = if (n > 1) "$n ${mot}s" else "$n $mot"
+
+// ==================================================================== accueil
+
+@Composable
+fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, continuer: () -> Unit, manuel: () -> Unit, reglages: () -> Unit) {
+    val ctx = LocalContext.current
+    LazyColumn(contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        vm.nouvelleVersion?.let { v ->
+            item {
+                CatTile("🆕", "Nouvelle version $v disponible",
+                    "Touche ici : elle se télécharge et s'installe toute seule (Android te demande juste « Mettre à jour »)",
+                    "", "", Orange, Modifier.fillMaxWidth()) {
+                    vm.installerMiseAJour {
+                        runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(MiseAJour.lienApk))) }
+                    }
+                }
+            }
+        }
+        if (vm.pages.isNotEmpty()) item {
+            CatTile("📄", "Continuer mon document",
+                pluriel(vm.pages.size, "page") + if (vm.modifie) " · pas encore enregistré" else " · déjà enregistré",
+                "", "", Bleu, Modifier.fillMaxWidth(), onClick = continuer)
+        }
+        item {
+            CatTile("📷", if (vm.pages.isEmpty()) "Scanner un document" else "Scanner un nouveau document",
+                "Pose la feuille à plat, l'appli trouve les bords et la redresse. Plusieurs pages à la suite ? Pas de souci.",
+                "", "", Vert, Modifier.fillMaxWidth().height(170.dp), onClick = scanner)
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CatTile("🖼️", "Photos de la galerie", "Transformer des photos en document", "", "", Pourpre,
+                    Modifier.weight(1f), onClick = galerie)
+                CatTile("⚙️", "Taille maximale", if (vm.reglages.tailleMo <= 0f) "Pas de limite" else fmtMo(vm.reglages.tailleMo) + " par envoi",
+                    "", "", Turquoise, Modifier.weight(1f), onClick = reglages)
+            }
+        }
+        if (vm.documents.isNotEmpty()) {
+            item { SectionTitle("📂 Mes documents") }
+            items(vm.documents, key = { it.uri.toString() }) { d -> LigneDocument(d) }
+            item {
+                Text("Ils sont rangés dans le téléphone : Documents › Scan Smart (PDF) et Images › Scan Smart (JPEG).",
+                    color = Gris, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+        }
+        item {
+            Gap(6)
+            BigButton("📖 Mode d'emploi", color = Carte2, onClick = manuel)
+        }
+        item {
+            Text("Version ${BuildConfig.VERSION_NAME} · Vérifier les mises à jour", color = Gris, fontSize = 13.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().clickable { vm.verifierMiseAJour(true) }.padding(10.dp))
+        }
+    }
+}
+
+@Composable
+fun LigneDocument(d: DocEnregistre) {
+    val ctx = LocalContext.current
+    val date = remember(d.date) { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(d.date)) }
+    BoxCard(onClick = { Partage.ouvrir(ctx, d.uri, d.pdf) }) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(if (d.pdf) "📄" else "🖼️", fontSize = 30.sp)
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f)) {
+                Text(d.nom, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Texte)
+                Text("${fmtBytes(d.octets)} · $date", color = Gris, fontSize = 13.sp)
+            }
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Violet)
+                .clickable { Partage.envoyerMail(ctx, listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.')) },
+                contentAlignment = Alignment.Center) { Text("✉️", fontSize = 24.sp) }
+            Spacer(Modifier.width(8.dp))
+            Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Carte2)
+                .clickable { Partage.partager(ctx, listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.')) },
+                contentAlignment = Alignment.Center) { Text("📤", fontSize = 24.sp) }
+        }
+    }
+}
+
+// ==================================================================== reglages
+
+/** Taille maximale : 1 / 2 / 5 / 10 Mo, une autre valeur, ou pas de limite. */
+@Composable
+fun ChoixTaille(r: Reglages, changer: (Reglages) -> Unit) {
+    Text("Taille maximale d'un envoi", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
+    Text("Le PDF (ou les images) est réduit pour ne pas dépasser cette taille. 2 Mo passe par tous les mails.",
+        color = Gris, fontSize = 14.sp, lineHeight = 19.sp)
+    Gap(10)
+    val choix = listOf(1f, 2f, 5f, 10f)
+    var libre by remember { mutableStateOf(if (r.tailleMo > 0f && r.tailleMo !in choix) fmtMo(r.tailleMo).removeSuffix(" Mo") else "") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        choix.forEach { mo ->
+            Pastille(fmtMo(mo), r.tailleMo == mo, Modifier.weight(1f)) { libre = ""; changer(r.copy(tailleMo = mo)) }
+        }
+    }
+    Gap(8)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(libre, { t ->
+            libre = t.filter { it.isDigit() || it == ',' || it == '.' }.take(5)
+            libre.replace(',', '.').toFloatOrNull()?.takeIf { it in 0.2f..100f }?.let { changer(r.copy(tailleMo = it)) }
+        }, label = { Text("Autre (en Mo)") }, singleLine = true,
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.weight(1f))
+        Pastille("Sans limite", r.tailleMo <= 0f, Modifier.weight(1f)) { libre = ""; changer(r.copy(tailleMo = 0f)) }
+    }
+}
+
+/** Petite case a choisir (bleue quand elle est choisie). */
+@Composable
+fun Pastille(texte: String, choisie: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    Box(modifier.height(52.dp).clip(RoundedCornerShape(14.dp)).background(if (choisie) Violet else Carte2)
+        .clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Text(texte, color = if (choisie) Color.White else Texte, fontWeight = FontWeight.Bold, fontSize = 16.sp, textAlign = TextAlign.Center)
+    }
+}
+
+@Composable
+fun ReglagesEcran(vm: AppViewModel) {
+    LazyColumn(contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 24.dp)) {
+        item { BoxCard { ChoixTaille(vm.reglages) { vm.changerReglages(it) } } }
+        item {
+            BoxCard {
+                Text("Enregistrer en", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
+                Gap(8)
+                ChoixFormat(vm.reglages) { vm.changerReglages(it) }
+            }
+        }
+        item {
+            BoxCard {
+                Text("Couleurs", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
+                Gap(8)
+                ChoixCouleur(vm.reglages) { vm.changerReglages(it) }
+            }
+        }
+    }
+}
+
+// ==================================================================== apres l'enregistrement
+
+@Composable
+fun ResultatDialog(r: Resultat, onNouveau: () -> Unit, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val sujet = r.nom.substringBeforeLast(".pdf").substringBeforeLast(".jpg")
+    Dialog(onDismissRequest = onClose) {
+        Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Carte)) {
+            Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("✅", fontSize = 44.sp)
+                Text("C'est enregistré !", fontWeight = FontWeight.Black, fontSize = 22.sp, color = Vert)
+                Gap(6)
+                Text(r.nom, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Texte, textAlign = TextAlign.Center)
+                Text("${pluriel(r.pages, "page")} · ${fmtBytes(r.octets)}", color = Gris, fontSize = 15.sp)
+                Text(if (r.pdf) "Rangé dans Documents › Scan Smart" else "Rangé dans Images › Scan Smart (aussi dans la galerie)",
+                    color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
+                if (r.tropGros) {
+                    Gap(6)
+                    Text("⚠️ Même réduit au maximum, c'est un peu plus gros que la taille choisie. Essaie le noir et blanc, ou enlève des pages.",
+                        color = Orange, fontSize = 14.sp, textAlign = TextAlign.Center)
+                }
+                Gap(14)
+                BigButton("✉️ Envoyer par mail", color = Violet) { Partage.envoyerMail(ctx, r.uris, r.pdf, sujet) }
+                Gap(8)
+                BigButton("📤 Partager (WhatsApp, Drive…)", color = Turquoise) { Partage.partager(ctx, r.uris, r.pdf, sujet) }
+                Gap(8)
+                BigButton("👁️ Ouvrir", color = Carte2) { Partage.ouvrir(ctx, r.uris[0], r.pdf) }
+                Gap(8)
+                BigButton("📄 Nouveau document", color = Vert) { onClose(); onNouveau() }
+                TextButton(onClick = onClose) { Text("Fermer", color = Gris, fontSize = 16.sp) }
+            }
+        }
+    }
+}
