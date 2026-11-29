@@ -75,6 +75,24 @@ class Document(ctx: Context) {
         return p.copy(version = p.version + 1)
     }
 
+    /**
+     * 1.2 : pose la signature sur la page. [x], [y] = coin haut gauche, [largeur] = largeur de la signature,
+     * en fractions de la page (0..1). La photo d'origine n'est pas touchee.
+     */
+    fun signer(p: Page, signature: Bitmap, x: Float, y: Float, largeur: Float): Page {
+        val b = Images.lire(page(p))
+        val m = b.copy(Bitmap.Config.ARGB_8888, true)
+        b.recycle()
+        val w = largeur * m.width
+        val h = w * signature.height / signature.width
+        android.graphics.Canvas(m).drawBitmap(signature, null,
+            android.graphics.RectF(x * m.width, y * m.height, x * m.width + w, y * m.height + h),
+            android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG or android.graphics.Paint.ANTI_ALIAS_FLAG))
+        Images.ecrire(m, page(p))
+        m.recycle()
+        return p.copy(version = p.version + 1)
+    }
+
     /** Fichiers de travail d'une page retiree (seulement quand on commence un nouveau document). */
     fun oublier(p: Page) {
         page(p).delete(); origine(p).delete(); fichierCoins(p).delete()

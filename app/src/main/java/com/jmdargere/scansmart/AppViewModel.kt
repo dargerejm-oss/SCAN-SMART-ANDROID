@@ -17,6 +17,8 @@ import com.jmdargere.scansmart.data.MiseAJour
 import com.jmdargere.scansmart.data.Page
 import com.jmdargere.scansmart.data.Reglages
 import com.jmdargere.scansmart.data.Resultat
+import com.jmdargere.scansmart.data.Texte
+import com.jmdargere.scansmart.data.Carte
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +111,85 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pages = nouvelles
         modifie = true
         doc.enregistrerOrdre(nouvelles)
+        proposerNom()
+    }
+
+    // ------------------------------------------------------------------ 1.2 : nom propose d'apres le texte
+
+    /** L'utilisateur a-t-il tape lui-meme un nom ? Alors on ne le change plus. */
+    private var nomChoisi = etat.getBoolean("nomChoisi", false)
+        set(v) { field = v; etat.edit().putBoolean("nomChoisi", v).apply() }
+    private var premiereLue: String? = null
+
+    fun changerNom(v: String) { nom = v.take(80); nomChoisi = true }
+
+    /** Lit la premiere page et propose un nom (« Facture EDF – nov 2026 »), si l'utilisateur n'en a pas tape un. */
+    private fun proposerNom() {
+        val p = pages.firstOrNull() ?: return
+        val cle = "${p.id}#${p.version}"
+        if (nomChoisi || reglages.photos || premiereLue == cle) return
+        premiereLue = cle
+        viewModelScope.launch {
+            val t = withContext(Dispatchers.IO) {
+                runCatching { val b = Images.lire(doc.page(p), 2000); Texte.lire(b).also { b.recycle() } }.getOrDefault("")
+            }
+            val n = Texte.nomPropose(t)
+            if (n != null && !nomChoisi && pages.firstOrNull()?.id == p.id) nom = n
+        }
+    }
+
+    // ------------------------------------------------------------------ 1.2 : carte recto-verso
+
+    /** Recto puis verso : une seule page A4 avec les deux faces a taille reelle. [scanne] : deja detourees par le scanner. */
+    fun ajouterCarte(uris: List<Uri>, scanne: Boolean) {
+        if (uris.size < 2) { say("Il faut deux photos : le recto, puis le verso."); return }
+        run("Carte recto-verso", bandeau = false) {
+            val p = progress()
+            val nouvelle = withContext(Dispatchers.IO) {
+                val faces = uris.take(2).mapIndexed { i, u ->
+                    p(if (i == 0) "Recto" else "Verso", 30 * i)
+                    val b = Images.lire(ctx, u, 1600)
+                    if (scanne) b else Images.redresser(b, Images.detecter(b)).also { if (it !== b) b.recycle() }
+                }
+                p("Mise en page A4", 70)
+                val page = Carte.page(faces[0], faces[1])
+                faces.forEach { it.recycle() }
+                doc.ajouter(page, null).also { page.recycle() }
+            }
+            if (!nomChoisi && pages.isEmpty()) nom = "Carte recto-verso – " + SimpleDateFormat("dd-MM-yyyy", Locale.FRANCE).format(Date())
+            changer(pages + nouvelle)
+        }
+    }
+
+    // ------------------------------------------------------------------ 1.2 : signature
+
+    private val fichierSignature get() = java.io.File(ctx.filesDir, "signature.png")
+    var aUneSignature by mutableStateOf(java.io.File(app.filesDir, "signature.png").exists()); private set
+    fun signature(): android.graphics.Bitmap? = runCatching { android.graphics.BitmapFactory.decodeFile(fichierSignature.path) }.getOrNull()
+    fun garderSignature(b: android.graphics.Bitmap) {
+        runCatching { fichierSignature.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
+        aUneSignature = true
+    }
+    fun effacerSignature() { fichierSignature.delete(); aUneSignature = false }
+
+    /** Pose la signature sur une page ([x], [y], [largeur] en fractions de la page). */
+    fun signer(p: Page, x: Float, y: Float, largeur: Float) = run("Signature", bandeau = false) {
+        val sig = signature() ?: throw IllegalStateException("Dessine d'abord ta signature.")
+        val s = withContext(Dispatchers.IO) { doc.signer(p, sig, x, y, largeur) }
+        sig.recycle()
+        changer(pages.map { if (it.id == p.id) s else it })
+        say("✍️ Signature posée. Si tu recadres ou tournes cette page ensuite, il faudra la signer à nouveau.")
+    }
+
+    // ------------------------------------------------------------------ 1.2 : « Plus… » (proteger, assembler)
+
+    fun proteger(d: DocEnregistre, motDePasse: String) = run("Protection par mot de passe", bandeau = false, apres = { rafraichirDocuments() }) {
+        resultat = withContext(Dispatchers.IO) { Export.proteger(ctx, d, motDePasse, progress()) }
+        say("🔒 Copie protégée créée. Donne le mot de passe à la personne qui la reçoit, par téléphone plutôt que dans le même mail.")
+    }
+
+    fun assembler(docs: List<DocEnregistre>) = run("Assemblage des documents", bandeau = false, apres = { rafraichirDocuments() }) {
+        resultat = withContext(Dispatchers.IO) { Export.assembler(ctx, docs, progress()) }
     }
 
     // ------------------------------------------------------------------ ajout de pages
@@ -199,7 +280,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun nouveauDocument() {
         doc.toutOublier()
         pages = emptyList(); retiree = null; modifie = false; resultat = null
-        nom = nomDuJour()
+        nom = nomDuJour(); nomChoisi = false; premiereLue = null
     }
 
     // ------------------------------------------------------------------ reglages et enregistrement
@@ -211,7 +292,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val r = reglages
         run(when { r.photos -> "Enregistrement des photos"; r.pdf -> "Création du PDF"; else -> "Création des images" },
             apres = { rafraichirDocuments() }) {
-            val res = withContext(Dispatchers.IO) { Export.enregistrer(ctx, pages.map { doc.page(it) }, nom, r, progress()) }
+            val pr = progress()
+            val fichiers = pages.map { doc.page(it) }
+            val res = withContext(Dispatchers.IO) { Export.enregistrer(ctx, fichiers, nom, r) { e, pct -> pr(e, pct * 8 / 10) } }
+            // 1.2 : le texte est lu (sur le telephone) pour pouvoir retrouver le document en tapant un mot
+            if (!r.photos) withContext(Dispatchers.IO) {
+                val t = StringBuilder()
+                fichiers.forEachIndexed { i, f ->
+                    pr("Lecture du texte (pour la recherche) : page ${i + 1} sur ${fichiers.size}", 80 + 20 * i / fichiers.size)
+                    runCatching { val b = Images.lire(f, 2000); t.append(Texte.lire(b)).append(' '); b.recycle() }
+                }
+                res.uris.forEach { Texte.garder(ctx, it, t.toString()) }
+            }
             modifie = false
             resultat = res
         }
@@ -236,8 +328,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** 1.2 : le texte de chaque document (pour la recherche), lu une fois au chargement de la liste. */
+    var textes by mutableStateOf<Map<String, String>>(emptyMap()); private set
+
     fun rafraichirDocuments() {
-        viewModelScope.launch { documents = withContext(Dispatchers.IO) { runCatching { Export.liste(ctx) }.getOrDefault(emptyList()) } }
+        viewModelScope.launch {
+            val l = withContext(Dispatchers.IO) { runCatching { Export.liste(ctx, 200) }.getOrDefault(emptyList()) }
+            documents = l
+            textes = withContext(Dispatchers.IO) { l.associate { it.uri.toString() to Texte.simple(Texte.texte(ctx, it.uri)) } }
+        }
+    }
+
+    /** Les documents qui contiennent ce mot (dans le nom ou dans le texte lu). */
+    fun rechercher(mot: String): List<DocEnregistre> {
+        val q = Texte.simple(mot.trim())
+        if (q.isEmpty()) return documents
+        return documents.filter { Texte.simple(it.nom).contains(q) || (textes[it.uri.toString()] ?: "").contains(q) }
     }
 
     // ------------------------------------------------------------------ mise a jour

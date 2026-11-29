@@ -92,8 +92,12 @@ object Export {
         return o.outWidth to o.outHeight
     }
 
-    /** Ecrit un PDF tout simple : une page par image, largeur A4, hauteur selon la page. */
-    fun ecrirePdf(pages: List<ByteArray>, titre: String, out: OutputStream) {
+    /**
+     * Ecrit un PDF tout simple : une page par image, largeur A4, hauteur selon la page.
+     * 1.2 : avec [motDePasse], le PDF est chiffre (AES 128) et demande le mot de passe a l'ouverture.
+     */
+    fun ecrirePdf(pages: List<ByteArray>, titre: String, out: OutputStream, motDePasse: String? = null) {
+        val chiffre = motDePasse?.let { Chiffrement(it) }
         val buf = ByteArrayOutputStream()
         val positions = ArrayList<Int>()
         fun txt(s: String) = buf.write(s.toByteArray(Charsets.ISO_8859_1))
@@ -109,7 +113,8 @@ object Export {
         objet(1) { txt("<< /Type /Catalog /Pages 2 0 R >>") }
         objet(2) { txt("<< /Type /Pages /Kids [$kids] /Count $n >>") }
         val titreHex = "FEFF" + titre.toCharArray().joinToString("") { "%04X".format(it.code) }
-        objet(3) { txt("<< /Title <$titreHex> /Producer (Scan Smart) >>") }
+        // un PDF chiffre devrait aussi chiffrer ses textes : on n'y met simplement pas de titre
+        objet(3) { txt(if (chiffre == null) "<< /Title <$titreHex> /Producer (Scan Smart) >>" else "<< >>") }
         pages.forEachIndexed { i, jpeg ->
             val (w, h) = dimensions(jpeg)
             val pw = 595.28
@@ -118,23 +123,30 @@ object Export {
             val l = String.format(java.util.Locale.US, "%.2f", pw)
             val ht = String.format(java.util.Locale.US, "%.2f", ph)
             objet(o) { txt("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $l $ht] /Resources << /XObject << /Im$i ${o + 2} 0 R >> >> /Contents ${o + 1} 0 R >>") }
-            val contenu = "q $l 0 0 $ht 0 0 cm /Im$i Do Q"
-            objet(o + 1) { txt("<< /Length ${contenu.length} >>\nstream\n$contenu\nendstream") }
+            val contenu = "q $l 0 0 $ht 0 0 cm /Im$i Do Q".toByteArray(Charsets.ISO_8859_1).let { chiffre?.chiffrer(o + 1, it) ?: it }
+            objet(o + 1) { txt("<< /Length ${contenu.size} >>\nstream\n"); buf.write(contenu); txt("\nendstream") }
+            val image = chiffre?.chiffrer(o + 2, jpeg) ?: jpeg
             objet(o + 2) {
-                txt("<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${jpeg.size} >>\nstream\n")
-                buf.write(jpeg)
+                txt("<< /Type /XObject /Subtype /Image /Width $w /Height $h /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${image.size} >>\nstream\n")
+                buf.write(image)
                 txt("\nendstream")
             }
         }
+        val numChiffre = positions.size + 1
+        chiffre?.let { c -> objet(numChiffre) { txt(c.dictionnaire()) } }
         val xref = buf.size()
         txt("xref\n0 ${positions.size + 1}\n0000000000 65535 f \n")
         for (p in positions) txt("%010d 00000 n \n".format(p))
-        txt("trailer\n<< /Size ${positions.size + 1} /Root 1 0 R /Info 3 0 R >>\nstartxref\n$xref\n%%EOF\n")
+        val extra = chiffre?.let { " /Encrypt $numChiffre 0 R /ID [<${it.idHex()}> <${it.idHex()}>]" } ?: ""
+        txt("trailer\n<< /Size ${positions.size + 1} /Root 1 0 R /Info 3 0 R$extra >>\nstartxref\n$xref\n%%EOF\n")
         buf.writeTo(out)
     }
 
+    /** Un PDF protege par mot de passe (on ne peut pas le relire sans le mot de passe). */
+    fun estProtege(pdf: ByteArray): Boolean = String(pdf, Charsets.ISO_8859_1).contains("/Encrypt ")
+
     /** Relit les images JPEG d'un PDF ecrit par Scan Smart (pour en faire une copie plus legere a envoyer). */
-    private fun jpegsDuPdf(pdf: ByteArray): List<ByteArray> {
+    fun jpegsDuPdf(pdf: ByteArray): List<ByteArray> {
         val texte = String(pdf, Charsets.ISO_8859_1)
         val out = ArrayList<ByteArray>()
         val re = Regex("/Filter /DCTDecode /Length (\\d+) >>\nstream\n")
@@ -228,7 +240,10 @@ object Export {
         val dossier = File(ctx.cacheDir, "envoi").apply { mkdirs() }
         dossier.listFiles()?.forEach { it.delete() }
         val sources: List<ByteArray> = if (pdf) {
-            jpegsDuPdf(ctx.contentResolver.openInputStream(uris[0])!!.use { it.readBytes() })
+            val octets = ctx.contentResolver.openInputStream(uris[0])!!.use { it.readBytes() }
+            // un PDF protege part tel quel (sans le mot de passe, on ne peut pas le reduire)
+            if (estProtege(octets)) return Envoi(uris, pdf, sujet, total, false, true, parMail)
+            jpegsDuPdf(octets)
         } else uris.map { u -> ctx.contentResolver.openInputStream(u)!!.use { it.readBytes() } }
         if (sources.isEmpty()) return Envoi(uris, pdf, sujet, total, false, true, parMail)
         val (pages, tropGros) = compresser(sources.size, budget, { i, cote ->
@@ -252,6 +267,42 @@ object Export {
         }
         return Envoi(copies.map { FileProvider.getUriForFile(ctx, auth, it) }, pdf, sujet, copies.sumOf { it.length() },
             true, tropGros, parMail)
+    }
+
+    /**
+     * 1.2 : assemble plusieurs documents (PDF de Scan Smart ou images) en un seul PDF, dans l'ordre donne.
+     * Les originaux ne sont pas touches.
+     */
+    fun assembler(ctx: Context, docs: List<DocEnregistre>, progress: (String, Int) -> Unit): Resultat {
+        val pages = ArrayList<ByteArray>()
+        docs.forEachIndexed { i, d ->
+            progress("Lecture de « ${d.nom} »", 90 * i / docs.size)
+            val octets = ctx.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() }
+            if (d.pdf) {
+                if (estProtege(octets)) throw IllegalStateException("« ${d.nom} » est protégé par mot de passe : il ne peut pas être assemblé.")
+                val j = jpegsDuPdf(octets)
+                if (j.isEmpty()) throw IllegalStateException("« ${d.nom} » n'a pas été fait par Scan Smart : il ne peut pas être assemblé.")
+                pages += j
+            } else pages += octets
+        }
+        val nom = nomPropre(docs.first().nom.substringBeforeLast('.') + " (assemblé)")
+        progress("Enregistrement…", 95)
+        val uri = creer(ctx, "$nom.pdf", "application/pdf", DOSSIER_PDF) { ecrirePdf(pages, nom, it) }
+        return Resultat(vraiNom(ctx, uri, "$nom.pdf"), listOf(uri), taille(ctx, uri), true, pages.size, "Documents › Scan Smart")
+    }
+
+    /** 1.2 : copie protegee par mot de passe d'un document (PDF de Scan Smart ou image). L'original reste tel quel. */
+    fun proteger(ctx: Context, d: DocEnregistre, motDePasse: String, progress: (String, Int) -> Unit): Resultat {
+        progress("Lecture du document", 20)
+        val octets = ctx.contentResolver.openInputStream(d.uri)!!.use { it.readBytes() }
+        val pages = if (d.pdf) {
+            if (estProtege(octets)) throw IllegalStateException("Ce document est déjà protégé.")
+            jpegsDuPdf(octets).ifEmpty { throw IllegalStateException("Ce PDF n'a pas été fait par Scan Smart : il ne peut pas être protégé ici.") }
+        } else listOf(octets)
+        val nom = nomPropre(d.nom.substringBeforeLast('.') + " (protégé)")
+        progress("Protection par mot de passe", 70)
+        val uri = creer(ctx, "$nom.pdf", "application/pdf", DOSSIER_PDF) { ecrirePdf(pages, nom, it, motDePasse) }
+        return Resultat(vraiNom(ctx, uri, "$nom.pdf"), listOf(uri), taille(ctx, uri), true, pages.size, "Documents › Scan Smart")
     }
 
     /** Les documents enregistres par l'appli (les plus recents d'abord). */

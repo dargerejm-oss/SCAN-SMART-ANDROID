@@ -39,5 +39,7 @@
             android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/fichiers" />
         </provider>
+        <!-- 1.2 : les services Google installent le lecteur de texte des l'installation de l'appli (sinon a la 1re lecture) -->
+        <meta-data android:name="com.google.mlkit.vision.DEPENDENCIES" android:value="ocr" />
     </application>
 </manifest>

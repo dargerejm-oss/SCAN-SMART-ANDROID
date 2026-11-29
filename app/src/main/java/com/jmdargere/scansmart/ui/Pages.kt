@@ -85,6 +85,8 @@ object Miniatures {
 fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recadrer: (String) -> Unit,
                taille: () -> Unit) {
     val pages = vm.pages
+    var aSigner by remember { mutableStateOf<Page?>(null) }
+    aSigner?.let { s -> vm.pages.firstOrNull { it.id == s.id }?.let { SignatureDialog(vm, it) { aSigner = null } } }
     Column {
     // « Remettre » reste toujours visible en haut, meme si la liste est descendue
     vm.retiree?.let {
@@ -109,6 +111,7 @@ fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recad
             CartePage(vm, p, i, pages.size,
                 monter = { vm.monter(i) }, descendre = { vm.descendre(i) }, tourner = { vm.tourner(i) },
                 recadrer = { recadrer(p.id) },
+                signer = { aSigner = p },
                 retirer = { vm.retirer(i) })
         }
         item {
@@ -122,7 +125,7 @@ fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recad
             item {
                 BoxCard {
                     Text("Nom du document", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Gris)
-                    OutlinedTextField(vm.nom, { vm.nom = it.take(80) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(vm.nom, { vm.changerNom(it) }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     Gap(12)
                     if (vm.reglages.photos) {
                         Text("🖼️ Chaque photo est enregistrée à part, en haute qualité, dans la galerie (album « Photos numérisées »).",
@@ -155,7 +158,7 @@ fun PagesEcran(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, recad
 
 @Composable
 private fun CartePage(vm: AppViewModel, p: Page, i: Int, n: Int, monter: () -> Unit, descendre: () -> Unit,
-                      tourner: () -> Unit, recadrer: () -> Unit, retirer: () -> Unit) {
+                      tourner: () -> Unit, recadrer: () -> Unit, signer: () -> Unit, retirer: () -> Unit) {
     val r = vm.reglages
     var img by remember(Miniatures.cle(p, r)) { mutableStateOf(Miniatures.deja(p, r)) }
     LaunchedEffect(Miniatures.cle(p, r)) { if (img == null) img = Miniatures.charger(vm.fichierPage(p), p, r) }
@@ -196,7 +199,10 @@ private fun CartePage(vm: AppViewModel, p: Page, i: Int, n: Int, monter: () -> U
                     Outil("✂️", "Recadrer", true, Modifier.weight(1f), recadrer)
                 }
                 Gap(6)
-                Outil("🗑️", "Retirer cette page", true, Modifier.fillMaxWidth(), retirer, fond = Rouge.copy(alpha = 0.12f))
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Outil("✍️", "Signer", true, Modifier.weight(1f), signer)
+                    Outil("🗑️", "Retirer", true, Modifier.weight(1f), retirer, fond = Rouge.copy(alpha = 0.12f))
+                }
             }
         }
     }

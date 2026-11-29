@@ -46,6 +46,20 @@
   La taille choisie ne sert qu'à l'envoi : `Export.copiePourEnvoi` (copie réduite dans cache/envoi), `vm.preparerEnvoi`.
 - Mode d'emploi : rubrique « Les photos papier », réglages « Document, Naturel ou Photo » et « Taille pour l'envoi ».
 
+## Version 1.2 : carte, recherche, nom automatique, signature, « Plus… »
+- Accueil : tuiles « 🪪 Carte recto-verso » (ML Kit, 2 pages max ; repli galerie 2 photos) et « 📸 Photos papier »
+  (rendu Photo + appareil photo). Scanner / Galerie / Carte repartent en rendu Naturel si on était en Photo.
+  `data/Carte.kt` : les 2 faces à taille réelle (85,6 × 54 mm) sur un A4 à 200 ppp.
+- Texte lu sur le téléphone : `play-services-mlkit-text-recognition` (modèle fourni par les services Google, appli légère ;
+  le modèle intégré `com.google.mlkit:text-recognition` faisait passer l'APK de 4 à 23 Mo). `data/Texte.kt` :
+  `nomPropose` (type + émetteur + mois), texte gardé dans `files/textes/<md5 uri>.txt`, recherche sans accents (`vm.rechercher`).
+  Nom proposé tant que l'utilisateur n'a pas tapé le sien (`vm.changerNom`, `nomChoisi`).
+- Signature (`ui/Signature.kt`) : dessin du doigt → `files/signature.png` (fond transparent), placement glisser + taille,
+  `Document.signer` (la photo d'origine n'est pas touchée : recadrer/tourner enlève la signature).
+- « Plus… » sous Mes documents (`ui/Plus.kt`) : 🔒 copie protégée (`data/Chiffrement.kt`, norme PDF Standard V4/R4 AES-128,
+  vérifiée avec PyMuPDF) et 📎 assembler (`Export.assembler`, relit les JPEG de nos PDF). « 💬 Un souci ? » en bas de l'accueil.
+- `ndk.abiFilters` ARM seulement ; `-Pemulateur` ajoute x86_64 pour l'émulateur.
+
 ## Mise à jour depuis l'appli
 - Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
 - Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,

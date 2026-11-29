@@ -12,8 +12,14 @@ android {
         applicationId "com.jmdargere.scansmart"
         minSdk 30
         targetSdk 35
-        versionCode 2
-        versionName "1.1"
+        versionCode 3
+        versionName "1.2"
+        // 1.2 : la lecture du texte embarque une bibliotheque par type de processeur. On ne garde que celles des telephones
+        // (ARM). Pour l'emulateur du PC : gradle assembleRelease -Pemulateur
+        ndk {
+            abiFilters 'arm64-v8a', 'armeabi-v7a'
+            if (project.hasProperty('emulateur')) abiFilters 'x86_64'
+        }
     }
 
     // Cle de signature PRIVEE : fournie par GitHub (secrets KEYSTORE_B64 et KEYSTORE_PASSWORD), jamais dans le depot.
@@ -72,4 +78,6 @@ dependencies {
     // Scanner de documents de Google : detection des bords, redressement, recadrage, filtres (fonctionne sans Internet
     // une fois le module installe par les services Google)
     implementation 'com.google.android.gms:play-services-mlkit-document-scanner:16.0.0-beta1'
+    // 1.2 : lecture du texte sur le telephone (modele fourni par les services Google, comme le scanner)
+    implementation 'com.google.android.gms:play-services-mlkit-text-recognition:19.0.1'
 }

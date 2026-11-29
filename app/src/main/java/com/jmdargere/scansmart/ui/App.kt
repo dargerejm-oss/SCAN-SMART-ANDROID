@@ -136,6 +136,37 @@ fun ScanSmartApp(vm: AppViewModel) {
     }
     fun galerie() = galerie.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
 
+    // ---------------------------------------------------------------- 1.2 : carte recto-verso
+    val carteScan = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        if (r.resultCode == Activity.RESULT_OK) {
+            val uris = GmsDocumentScanningResult.fromActivityResultIntent(r.data)?.pages?.map { it.imageUri }.orEmpty()
+            if (uris.isNotEmpty()) { vm.ajouterCarte(uris, scanne = true); ecran = Ecran.PAGES }
+        }
+    }
+    val carteGalerie = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(2)) { uris ->
+        if (uris.isNotEmpty()) { vm.ajouterCarte(uris, scanne = false); ecran = Ecran.PAGES }
+    }
+    fun carte() {
+        val act = ctx as? Activity ?: return
+        Toast.makeText(ctx, "Prends le RECTO de la carte, puis le VERSO.", Toast.LENGTH_LONG).show()
+        val options = GmsDocumentScannerOptions.Builder()
+            .setGalleryImportAllowed(true).setPageLimit(2)
+            .setResultFormats(GmsDocumentScannerOptions.RESULT_FORMAT_JPEG)
+            .setScannerMode(GmsDocumentScannerOptions.SCANNER_MODE_BASE).build()
+        GmsDocumentScanning.getClient(options).getStartScanIntent(act)
+            .addOnSuccessListener { carteScan.launch(IntentSenderRequest.Builder(it).build()) }
+            .addOnFailureListener {
+                vm.message = "Le scanner de Google n'est pas disponible : choisis la photo du recto puis celle du verso."
+                carteGalerie.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+    }
+
+    // ---------------------------------------------------------------- 1.2 : photos papier (depuis l'accueil)
+    fun photosPapier() {
+        vm.changerReglages(vm.reglages.copy(rendu = com.jmdargere.scansmart.data.Rendu.PHOTO))
+        prendrePhoto()
+    }
+
     /** Nouveau document : on demande seulement si des pages ne sont pas encore enregistrees. */
     fun nouveau(ensuite: () -> Unit) {
         if (vm.pages.isNotEmpty() && vm.modifie) {
@@ -164,8 +195,20 @@ fun ScanSmartApp(vm: AppViewModel) {
         Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding()) {
             when (ecran) {
                 Ecran.ACCUEIL -> Accueil(vm,
-                    scanner = { nouveau { scanner() } },
-                    galerie = { nouveau { galerie() } },
+                    scanner = { nouveau {
+                        // un scan normal repart en rendu Naturel si on etait reste en Photo
+                        if (vm.reglages.photos) vm.changerReglages(vm.reglages.copy(rendu = com.jmdargere.scansmart.data.Rendu.NATUREL))
+                        scanner()
+                    } },
+                    galerie = { nouveau {
+                        if (vm.reglages.photos) vm.changerReglages(vm.reglages.copy(rendu = com.jmdargere.scansmart.data.Rendu.NATUREL))
+                        galerie()
+                    } },
+                    carte = { nouveau {
+                        if (vm.reglages.photos) vm.changerReglages(vm.reglages.copy(rendu = com.jmdargere.scansmart.data.Rendu.NATUREL))
+                        carte()
+                    } },
+                    photosPapier = { nouveau { photosPapier() } },
                     continuer = { ecran = Ecran.PAGES },
                     manuel = { ecran = Ecran.MANUEL },
                     reglages = { ecran = Ecran.REGLAGES })
@@ -232,8 +275,14 @@ fun pluriel(n: Int, mot: String) = if (n > 1) "$n ${mot}s" else "$n $mot"
 // ==================================================================== accueil
 
 @Composable
-fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, continuer: () -> Unit, manuel: () -> Unit, reglages: () -> Unit) {
+fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: () -> Unit, photosPapier: () -> Unit,
+            continuer: () -> Unit, manuel: () -> Unit, reglages: () -> Unit) {
     val ctx = LocalContext.current
+    var plus by remember { mutableStateOf(false) }
+    var souci by remember { mutableStateOf(false) }
+    var recherche by rememberSaveable { mutableStateOf("") }
+    if (plus) PlusDialog(vm) { plus = false }
+    if (souci) SouciDialog { souci = false }
     LazyColumn(contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         vm.nouvelleVersion?.let { v ->
             item {
@@ -260,14 +309,35 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, continue
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CatTile("🖼️", "Photos de la galerie", "Transformer des photos en document", "", "", Pourpre,
                     Modifier.weight(1f), onClick = galerie)
+                CatTile("🪪", "Carte recto-verso", "Carte d'identité, Vitale, permis : les 2 faces sur une page", "", "", Bleu,
+                    Modifier.weight(1f), onClick = carte)
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CatTile("📸", "Photos papier", "Tes vieux tirages, plusieurs à la fois", "", "", Orange,
+                    Modifier.weight(1f), onClick = photosPapier)
                 CatTile("⚙️", "Taille pour l'envoi", if (vm.reglages.tailleMo <= 0f) "Pas de limite" else fmtMo(vm.reglages.tailleMo) + " par mail",
                     "", "", Turquoise, Modifier.weight(1f), onClick = reglages)
             }
         }
         if (vm.documents.isNotEmpty()) {
             item { SectionTitle("📂 Mes documents") }
-            items(vm.documents, key = { it.uri.toString() }) { d ->
+            // 1.2 : retrouver un document en tapant un mot (dans son nom ou dans son texte)
+            if (vm.documents.size >= 3) item {
+                OutlinedTextField(recherche, { recherche = it.take(40) }, singleLine = true,
+                    placeholder = { Text("🔍 Rechercher un mot (EDF, mutuelle…)") }, modifier = Modifier.fillMaxWidth())
+            }
+            val liste = if (recherche.isBlank()) vm.documents.take(30) else vm.rechercher(recherche)
+            if (recherche.isNotBlank() && liste.isEmpty()) item {
+                Text("Aucun document ne contient « ${recherche.trim()} ».", color = Gris, fontSize = 15.sp, modifier = Modifier.padding(4.dp))
+            }
+            items(liste, key = { it.uri.toString() }) { d ->
                 LigneDocument(d) { mail -> vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), mail) }
+            }
+            item {
+                Text("Plus… (protéger par mot de passe, assembler des PDF) ›", color = Violet, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { plus = true }.padding(8.dp))
             }
             item {
                 Text("Ils sont gardés en bonne qualité dans le téléphone : Documents › Scan Smart (PDF), albums « Scan Smart » et « Photos numérisées » de la galerie (images). Seule la copie envoyée est réduite.",
@@ -277,6 +347,10 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, continue
         item {
             Gap(6)
             BigButton("📖 Mode d'emploi", color = Carte2, onClick = manuel)
+        }
+        item {
+            Text("💬 Un souci ? Écris-moi", color = Gris, fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().clickable { souci = true }.padding(top = 6.dp, bottom = 2.dp))
         }
         item {
             Text("Version ${BuildConfig.VERSION_NAME} · Vérifier les mises à jour", color = Gris, fontSize = 13.sp,
@@ -382,7 +456,8 @@ fun ResultatDialog(r: Resultat, taille: Float, envoyer: (parMail: Boolean) -> Un
                 Text("${pluriel(r.pages, if (r.ou.contains("Photos")) "photo" else "page")} · ${fmtBytes(r.octets)}", color = Gris, fontSize = 15.sp)
                 Text("Version de bonne qualité gardée dans : ${r.ou}", color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
                 Gap(4)
-                Text("Pour l'envoi, une copie plus légère est préparée toute seule (${if (taille <= 0f) "sans limite" else fmtMo(taille)}).",
+                Text(if (r.nom.contains("(protégé)")) "Protégé par mot de passe : il part tel quel (il ne peut pas être réduit)."
+                    else "Pour l'envoi, une copie plus légère est préparée toute seule (${if (taille <= 0f) "sans limite" else fmtMo(taille)}).",
                     color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
                 Gap(14)
                 BigButton("✉️ Envoyer par mail", color = Violet) { envoyer(true) }
