@@ -331,6 +331,34 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** 1.2 : le texte de chaque document (pour la recherche), lu une fois au chargement de la liste. */
     var textes by mutableStateOf<Map<String, String>>(emptyMap()); private set
 
+    /**
+     * 1.4 : mettre un document enregistre a la corbeille d'Android (jamais de suppression directe) :
+     * Android demande confirmation, et le document reste recuperable pendant 30 jours.
+     */
+    fun mettreCorbeille(d: DocEnregistre, lancer: (android.content.IntentSender) -> Unit) {
+        if (d.pdf) {
+            // un PDF n'est pas un « media » pour Android (pas de demande systeme) ; il a ete cree par l'appli, qui peut donc
+            // le placer elle-meme dans la corbeille d'Android (meme corbeille, 30 jours). La confirmation est demandee avant.
+            val ok = runCatching {
+                ctx.contentResolver.update(d.uri, android.content.ContentValues().apply {
+                    put(android.provider.MediaStore.MediaColumns.IS_TRASHED, 1)
+                }, null, null) > 0
+            }.getOrDefault(false)
+            if (ok) apresCorbeille(true)
+            else say("Impossible de mettre ce document à la corbeille ici : passe par l'appli Fichiers du téléphone.")
+            return
+        }
+        runCatching { android.provider.MediaStore.createTrashRequest(ctx.contentResolver, listOf(d.uri), true) }
+            .onSuccess { lancer(it.intentSender) }
+            .onFailure { say("Impossible de mettre ce document à la corbeille ici : passe par l'appli Fichiers du téléphone.") }
+    }
+
+    fun apresCorbeille(ok: Boolean) {
+        if (!ok) return
+        say("🗑️ Mis à la corbeille : récupérable pendant 30 jours (Galerie ou appli Fichiers › Corbeille).")
+        rafraichirDocuments()
+    }
+
     fun rafraichirDocuments() {
         viewModelScope.launch {
             val l = withContext(Dispatchers.IO) { runCatching { Export.liste(ctx, 200) }.getOrDefault(emptyList()) }

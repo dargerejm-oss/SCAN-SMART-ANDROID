@@ -288,7 +288,7 @@ TEXTS = {
               ("item", "🪪", "Carte recto-verso", "Carte d'identité, Vitale, permis : les deux faces sur une seule page A4, à taille réelle."),
               ("item", "📸", "Photos papier", "Tes vieux tirages, plusieurs à la fois, rangés dans la galerie."),
               ("item", "⚙️", "Taille pour l'envoi", "2 Mo par défaut : la copie envoyée passe par tous les mails."),
-              ("item", "📂", "Mes documents", "Les derniers documents. Touche pour ouvrir, l'enveloppe pour envoyer par mail. Tape un mot dans la recherche (EDF, mutuelle...) pour retrouver un document."),
+              ("item", "📂", "Mes documents", "Les derniers documents. Touche pour ouvrir, l'enveloppe pour envoyer par mail, la corbeille pour le jeter (récupérable 30 jours). Tape un mot dans la recherche (EDF, mutuelle...) pour retrouver un document."),
               ("item", "💬", "Un souci ?", "En bas de l'accueil : ton message est déjà prêt, avec le nom de l'appli et ton téléphone."),
               ("item", "🆕", "Bandeau orange", "Une nouvelle version existe : touche-le, elle s'installe toute seule.")]),
             ("📷", "vert", "Scanner une feuille",

@@ -66,6 +66,11 @@
   La mise à jour de l'essai télécharge l'APK d'essai (`MiseAJour.lienApk`). La page de présentation ne propose que l'essai.
 - Construire : `gradle assembleCompletRelease assembleEssaiRelease`.
 
+## Version 1.4 : corbeille dans « Mes documents »
+- Bouton 🗑️ sur chaque document (`vm.mettreCorbeille`). Images : `MediaStore.createTrashRequest` (confirmation d'Android).
+  PDF : Android refuse la demande (« pas un média ») ; l'appli, propriétaire du fichier, met elle-même `IS_TRASHED = 1`
+  après sa propre confirmation. Dans les deux cas : corbeille d'Android, récupérable 30 jours, jamais d'effacement direct.
+
 ## Mise à jour depuis l'appli
 - Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
 - Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,

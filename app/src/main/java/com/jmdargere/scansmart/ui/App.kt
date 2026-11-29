@@ -285,6 +285,17 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
     var souci by remember { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
     if (plus) PlusDialog(vm) { plus = false }
+    // 1.4 : mettre un document a la corbeille d'Android (Android affiche sa propre confirmation)
+    val corbeille = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+        vm.apresCorbeille(r.resultCode == Activity.RESULT_OK)
+    }
+    // pour un PDF, c'est l'appli qui demande confirmation (Android ne le fait que pour les images)
+    var aJeter by remember { mutableStateOf<DocEnregistre?>(null) }
+    aJeter?.let { d ->
+        ConfirmDialog(Confirm("Mettre à la corbeille ?",
+            "« ${d.nom} » va dans la corbeille du téléphone. Tu pourras le récupérer pendant 30 jours (appli Fichiers › Corbeille).",
+            "Corbeille") { vm.mettreCorbeille(d) {} }) { aJeter = null }
+    }
     if (souci) SouciDialog { souci = false }
     LazyColumn(contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         vm.nouvelleVersion?.let { v ->
@@ -343,7 +354,9 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
                 Text("Aucun document ne contient « ${recherche.trim()} ».", color = Gris, fontSize = 15.sp, modifier = Modifier.padding(4.dp))
             }
             items(liste, key = { it.uri.toString() }) { d ->
-                LigneDocument(d) { mail -> vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), mail) }
+                LigneDocument(d, jeter = { if (d.pdf) aJeter = d else vm.mettreCorbeille(d) { s -> corbeille.launch(IntentSenderRequest.Builder(s).build()) } }) { mail ->
+                    vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), mail)
+                }
             }
             item {
                 Text("Plus… (protéger par mot de passe, assembler des PDF) ›", color = Violet, fontWeight = FontWeight.Bold, fontSize = 15.sp,
@@ -371,7 +384,7 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
 }
 
 @Composable
-fun LigneDocument(d: DocEnregistre, envoyer: (parMail: Boolean) -> Unit) {
+fun LigneDocument(d: DocEnregistre, jeter: () -> Unit, envoyer: (parMail: Boolean) -> Unit) {
     val ctx = LocalContext.current
     val date = remember(d.date) { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(d.date)) }
     BoxCard(onClick = { Partage.ouvrir(ctx, d.uri, d.pdf) }) {
@@ -389,6 +402,11 @@ fun LigneDocument(d: DocEnregistre, envoyer: (parMail: Boolean) -> Unit) {
             Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Carte2)
                 .clickable { envoyer(false) },
                 contentAlignment = Alignment.Center) { Text("📤", fontSize = 24.sp) }
+            Spacer(Modifier.width(8.dp))
+            // 1.4 : corbeille d'Android (recuperable 30 jours), Android demande confirmation
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Rouge.copy(alpha = 0.12f))
+                .clickable(onClick = jeter),
+                contentAlignment = Alignment.Center) { Text("🗑️", fontSize = 20.sp) }
         }
     }
 }
