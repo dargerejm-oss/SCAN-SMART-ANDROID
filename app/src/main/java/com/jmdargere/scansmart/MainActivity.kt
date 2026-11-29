@@ -19,8 +19,17 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        // 1.5 : ouvert par le raccourci « Scanner » de l'ecran d'accueil : le scanner s'ouvre tout de suite
+        if (savedInstanceState == null && intent?.action == ACTION_SCANNER) vm.demandeScan = true
         setContent { ScanSmartTheme { ScanSmartApp(vm) } }
     }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.action == ACTION_SCANNER) vm.demandeScan = true
+    }
+
+    companion object { const val ACTION_SCANNER = "com.jmdargere.scansmart.SCANNER" }
 
     override fun onResume() {
         super.onResume()

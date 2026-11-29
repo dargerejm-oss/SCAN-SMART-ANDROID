@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="scanner"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/raccourci_court"
+        android:shortcutLongLabel="@string/raccourci_long">
+        <intent
+            android:action="com.jmdargere.scansmart.SCANNER"
+            android:targetPackage="com.jmdargere.scansmart"
+            android:targetClass="com.jmdargere.scansmart.MainActivity" />
+    </shortcut>
+</shortcuts>

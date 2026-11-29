@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -243,15 +244,31 @@ fun ScanSmartApp(vm: AppViewModel) {
             }
         }
     }
-    vm.resultat?.takeIf { vm.busy == null && vm.done == null && vm.envoi == null }?.let { r ->
-        ResultatDialog(r, vm.reglages.tailleMo,
-            envoyer = { mail -> vm.preparerEnvoi(r.uris, r.pdf, r.nom.substringBeforeLast(".pdf").substringBeforeLast(".jpg"), mail) },
-            onNouveau = { vm.nouveauDocument(); ecran = Ecran.ACCUEIL }) { vm.resultat = null }
+    vm.resultat?.takeIf { vm.busy == null && vm.done == null && vm.envoi == null && vm.mailEnAttente == null }?.let { r ->
+        ResultatDialog(vm, r, vm.reglages.tailleMo,
+            envoyer = { mail ->
+                val sujet = r.nom.substringBeforeLast(".pdf").substringBeforeLast(".jpg")
+                if (mail) vm.envoyerParMail(r.uris, r.pdf, sujet) else vm.preparerEnvoi(r.uris, r.pdf, sujet, false)
+            },
+            onNouveau = { vm.nouveauDocument(); ecran = Ecran.ACCUEIL }) { vm.resultat = null; vm.echeance = null }
     }
+    // 1.5 : a qui envoyer ? (contacts habituels)
+    if (vm.mailEnAttente != null) ChoixDestinataire(vm)
     vm.envoi?.let { e ->
         LaunchedEffect(e) {
-            if (e.parMail) Partage.envoyerMail(ctx, e.uris, e.pdf, e.sujet) else Partage.partager(ctx, e.uris, e.pdf, e.sujet)
+            if (e.parMail) Partage.envoyerMail(ctx, e.uris, e.pdf, e.sujet, vm.destinataire) else Partage.partager(ctx, e.uris, e.pdf, e.sujet)
             vm.envoi = null
+        }
+    }
+    // 1.5 : ouvert par le raccourci « Scanner » de l'ecran d'accueil du telephone
+    LaunchedEffect(vm.demandeScan) {
+        if (vm.demandeScan) {
+            vm.demandeScan = false
+            ecran = Ecran.ACCUEIL
+            nouveau {
+                if (vm.reglages.photos) vm.changerReglages(vm.reglages.copy(rendu = com.jmdargere.scansmart.data.Rendu.NATUREL))
+                scanner()
+            }
         }
     }
     vm.message?.let { m ->
@@ -284,6 +301,7 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
     var plus by remember { mutableStateOf(false) }
     var souci by remember { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
+    var dossier by rememberSaveable { mutableStateOf<String?>(null) }
     if (plus) PlusDialog(vm) { plus = false }
     // 1.4 : mettre un document a la corbeille d'Android (Android affiche sa propre confirmation)
     val corbeille = rememberLauncherForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
@@ -338,7 +356,8 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CatTile("📸", "Photos papier", "Tes vieux tirages, plusieurs à la fois", "", "", Orange,
                     Modifier.weight(1f), onClick = photosPapier)
-                CatTile("⚙️", "Taille pour l'envoi", if (vm.reglages.tailleMo <= 0f) "Pas de limite" else fmtMo(vm.reglages.tailleMo) + " par mail",
+                CatTile("⚙️", "Réglages d'envoi", (if (vm.reglages.tailleMo <= 0f) "Pas de limite" else fmtMo(vm.reglages.tailleMo) + " par mail") +
+                        if (vm.habituels.isEmpty()) " · contacts habituels" else " · ${pluriel(vm.habituels.size, "contact")}",
                     "", "", Turquoise, Modifier.weight(1f), onClick = reglages)
             }
         }
@@ -349,13 +368,28 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
                 OutlinedTextField(recherche, { recherche = it.take(40) }, singleLine = true,
                     placeholder = { Text("🔍 Rechercher un mot (EDF, mutuelle…)") }, modifier = Modifier.fillMaxWidth())
             }
-            val liste = if (recherche.isBlank()) vm.documents.take(30) else vm.rechercher(recherche)
+            // 1.5 : les dossiers (classement automatique d'apres le texte lu)
+            val parDossier = vm.documents.groupBy { vm.dossiers[it.uri.toString()] ?: "Autres" }
+            if (parDossier.size >= 2) item {
+                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    item { Puce("Tous (${vm.documents.size})", dossier == null) { dossier = null } }
+                    items(com.jmdargere.scansmart.data.Texte.DOSSIERS.filter { parDossier.containsKey(it) }) { nomD ->
+                        Puce("${com.jmdargere.scansmart.data.Texte.EMOJI[nomD] ?: "📁"} $nomD (${parDossier[nomD]?.size ?: 0})", dossier == nomD) {
+                            dossier = if (dossier == nomD) null else nomD
+                        }
+                    }
+                }
+            }
+            val base = if (recherche.isBlank()) vm.documents else vm.rechercher(recherche)
+            val liste = base.filter { dossier == null || (vm.dossiers[it.uri.toString()] ?: "Autres") == dossier }
+                .let { if (recherche.isBlank() && dossier == null) it.take(30) else it }
             if (recherche.isNotBlank() && liste.isEmpty()) item {
                 Text("Aucun document ne contient « ${recherche.trim()} ».", color = Gris, fontSize = 15.sp, modifier = Modifier.padding(4.dp))
             }
             items(liste, key = { it.uri.toString() }) { d ->
                 LigneDocument(d, jeter = { if (d.pdf) aJeter = d else vm.mettreCorbeille(d) { s -> corbeille.launch(IntentSenderRequest.Builder(s).build()) } }) { mail ->
-                    vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), mail)
+                    if (mail) vm.envoyerParMail(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'))
+                    else vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), false)
                 }
             }
             item {
@@ -366,6 +400,11 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
                 Text("Ils sont gardés en bonne qualité dans le téléphone : Documents › Scan Smart (PDF), albums « Scan Smart » et « Photos numérisées » de la galerie (images). Seule la copie envoyée est réduite.",
                     color = Gris, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 4.dp))
             }
+        }
+        // 1.5 : un bouton « Scanner » sur l'ecran d'accueil du telephone (propose tant qu'il n'est pas pose)
+        if (!vm.raccourciPose) item {
+            Text("📌 Mettre un bouton « Scanner » sur l'écran du téléphone ›", color = Violet, fontWeight = FontWeight.Bold, fontSize = 15.sp,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { poserRaccourci(ctx, vm) }.padding(8.dp))
         }
         item {
             Gap(6)
@@ -466,17 +505,32 @@ fun ReglagesEcran(vm: AppViewModel) {
                 ChoixRendu(vm.reglages) { vm.changerReglages(it) }
             }
         }
+        // 1.5 : contacts habituels et bouton « Scanner » sur l'ecran du telephone
+        item { BoxCard { ContactsHabituels(vm) } }
+        item {
+            val ctx = LocalContext.current
+            BoxCard {
+                Text("📌 Bouton « Scanner »", fontWeight = FontWeight.ExtraBold, fontSize = 18.sp, color = Texte)
+                Text("Pose un bouton sur l'écran d'accueil du téléphone : un seul appui ouvre directement le scanner. " +
+                    "Tu peux aussi garder le doigt sur l'icône de Scan Smart et choisir « Scanner ».", color = Gris, fontSize = 14.sp, lineHeight = 19.sp)
+                Gap(8)
+                BigButton("📌 Poser le bouton « Scanner »", color = Bleu) { poserRaccourci(ctx, vm) }
+            }
+        }
     }
 }
 
 // ==================================================================== apres l'enregistrement
 
 @Composable
-fun ResultatDialog(r: Resultat, taille: Float, envoyer: (parMail: Boolean) -> Unit, onNouveau: () -> Unit, onClose: () -> Unit) {
+fun ResultatDialog(vm: AppViewModel, r: Resultat, taille: Float, envoyer: (parMail: Boolean) -> Unit, onNouveau: () -> Unit, onClose: () -> Unit) {
     val ctx = LocalContext.current
+    var ajout by remember { mutableStateOf(false) }
+    if (ajout) AjoutHabituelDialog(vm) { ajout = false }
     Dialog(onDismissRequest = onClose) {
         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Carte)) {
-            Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.padding(20.dp).fillMaxWidth().verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("✅", fontSize = 44.sp)
                 Text("C'est enregistré !", fontWeight = FontWeight.Black, fontSize = 22.sp, color = Vert)
                 Gap(6)
@@ -487,8 +541,13 @@ fun ResultatDialog(r: Resultat, taille: Float, envoyer: (parMail: Boolean) -> Un
                 Text(if (r.nom.contains("(protégé)")) "Protégé par mot de passe : il part tel quel (il ne peut pas être réduit)."
                     else "Pour l'envoi, une copie plus légère est préparée toute seule (${if (taille <= 0f) "sans limite" else fmtMo(taille)}).",
                     color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
+                // 1.5 : date limite reperee dans le document : rappel la veille
+                vm.echeance?.let { ech -> Gap(10); CarteEcheance(vm, ech, r.nom.substringBeforeLast('.')) }
                 Gap(14)
-                BigButton("✉️ Envoyer par mail", color = Violet) { envoyer(true) }
+                BigButton(if (vm.habituels.isEmpty()) "✉️ Envoyer par mail" else "✉️ Envoyer par mail à…", color = Violet) { envoyer(true) }
+                if (vm.habituels.isEmpty()) Text("➕ Tu envoies souvent au même endroit ? Ajoute un contact habituel", color = Violet,
+                    fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().clickable { ajout = true }.padding(6.dp))
                 Gap(8)
                 BigButton("📤 Partager (WhatsApp, Drive…)", color = Turquoise) { envoyer(false) }
                 Gap(8)

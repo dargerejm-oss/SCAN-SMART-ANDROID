@@ -71,6 +71,17 @@
   PDF : Android refuse la demande (« pas un média ») ; l'appli, propriétaire du fichier, met elle-même `IS_TRASHED = 1`
   après sa propre confirmation. Dans les deux cas : corbeille d'Android, récupérable 30 jours, jamais d'effacement direct.
 
+## Version 1.5 : bouton Scanner, contacts habituels, dossiers, rappels
+- Raccourci : statique `res/xml/raccourcis.xml` (appui long sur l'icône) + épinglé (`poserRaccourci` dans `ui/Envoi.kt`,
+  ligne « 📌 » sur l'accueil tant que `vm.raccourciPose` est faux). Action `MainActivity.ACTION_SCANNER` → `vm.demandeScan`.
+- Contacts habituels (`data/Habituels.kt`, préférences « habituels ») : « Envoyer par mail » ouvre `ChoixDestinataire`
+  si la liste n'est pas vide ; l'adresse part dans `EXTRA_EMAIL` (`Partage.envoyerMail(..., a)`). Gérés dans les réglages.
+- Dossiers automatiques (`Texte.dossier`, `DOSSIERS`, `EMOJI`) : gardés dans des fichiers `.dossier` à côté des textes ;
+  puces de filtre sous la recherche (`Puce`). Photos papier → « Photos ».
+- Date limite (`Texte.echeance` : mot déclencheur puis date à moins de 60 caractères, dans le futur, moins de 18 mois) →
+  `CarteEcheance` dans le résultat → `data/Rappels.kt` : AlarmManager `setWindow` la veille à 10 h, relancé au démarrage
+  (`RECEIVE_BOOT_COMPLETED`), notification « rappels » (permission POST_NOTIFICATIONS demandée à ce moment-là).
+
 ## Mise à jour depuis l'appli
 - Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
 - Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,

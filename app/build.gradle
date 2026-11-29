@@ -12,8 +12,8 @@ android {
         applicationId "com.jmdargere.scansmart"
         minSdk 30
         targetSdk 35
-        versionCode 5
-        versionName "1.4"
+        versionCode 6
+        versionName "1.5"
         // 1.2 : la lecture du texte embarque une bibliotheque par type de processeur. On ne garde que celles des telephones
         // (ARM). Pour l'emulateur du PC : gradle assembleRelease -Pemulateur
         ndk {

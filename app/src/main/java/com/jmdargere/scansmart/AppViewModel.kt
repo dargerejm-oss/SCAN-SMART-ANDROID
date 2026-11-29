@@ -289,6 +289,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun enregistrer() {
         if (pages.isEmpty()) return
+        echeance = null
         val r = reglages
         run(when { r.photos -> "Enregistrement des photos"; r.pdf -> "Création du PDF"; else -> "Création des images" },
             apres = { rafraichirDocuments() }) {
@@ -303,11 +304,60 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     runCatching { val b = Images.lire(f, 2000); t.append(Texte.lire(b)).append(' '); b.recycle() }
                 }
                 res.uris.forEach { Texte.garder(ctx, it, t.toString()) }
-            }
+                // 1.5 : rangé tout seul dans un dossier, et date limite repérée (« à payer avant le... »)
+                val d = Texte.dossier(t.toString())
+                res.uris.forEach { Texte.garderDossier(ctx, it, d) }
+                echeance = Texte.echeance(t.toString())
+            } else withContext(Dispatchers.IO) { res.uris.forEach { Texte.garderDossier(ctx, it, "Photos") } }
             modifie = false
             resultat = res
         }
     }
+
+    // ------------------------------------------------------------------ 1.5
+
+    /** Ouvert par le raccourci « Scanner » de l'ecran d'accueil. */
+    var demandeScan by mutableStateOf(false)
+
+    /** Adresse du contact habituel choisi pour l'envoi en cours (null = l'appli de mail demande). */
+    var destinataire: String? = null; private set
+
+    var habituels by mutableStateOf(com.jmdargere.scansmart.data.Habituels.liste(app)); private set
+    fun ajouterHabituel(nom: String, mail: String) {
+        val l = habituels.filter { it.mail != mail.trim() } + com.jmdargere.scansmart.data.Habituel(nom.trim().ifEmpty { mail.trim() }, mail.trim())
+        habituels = l; com.jmdargere.scansmart.data.Habituels.enregistrer(ctx, l)
+    }
+    fun retirerHabituel(h: com.jmdargere.scansmart.data.Habituel) {
+        val l = habituels - h
+        habituels = l; com.jmdargere.scansmart.data.Habituels.enregistrer(ctx, l)
+    }
+
+    /** Envoi par mail en attente du choix du destinataire (contacts habituels). */
+    var mailEnAttente by mutableStateOf<Triple<List<Uri>, Boolean, String>?>(null)
+    /** Par mail : s'il y a des contacts habituels, on demande d'abord a qui (sinon l'appli de mail s'ouvre directement). */
+    fun envoyerParMail(uris: List<Uri>, pdf: Boolean, sujet: String) {
+        if (habituels.isEmpty()) preparerEnvoi(uris, pdf, sujet, true) else mailEnAttente = Triple(uris, pdf, sujet)
+    }
+    fun choisirDestinataire(a: String?) {
+        val m = mailEnAttente ?: return
+        mailEnAttente = null
+        preparerEnvoi(m.first, m.second, m.third, true, a)
+    }
+
+    /** Le bouton « Scanner » a-t-il deja ete pose sur l'ecran d'accueil du telephone ? */
+    var raccourciPose by mutableStateOf(app.getSharedPreferences("reglages", Context.MODE_PRIVATE).getBoolean("raccourci", false)); private set
+    fun noterRaccourci() { raccourciPose = true; ctx.getSharedPreferences("reglages", Context.MODE_PRIVATE).edit().putBoolean("raccourci", true).apply() }
+
+    /** Date limite trouvee dans le document qui vient d'etre enregistre (pour proposer un rappel). */
+    var echeance by mutableStateOf<Long?>(null)
+    fun programmerRappel(ech: Long, titre: String) {
+        val quand = com.jmdargere.scansmart.data.Rappels.programmer(ctx, ech, titre)
+        say("🔔 Rappel prévu ${com.jmdargere.scansmart.data.Rappels.date(quand)}.")
+        echeance = null
+    }
+
+    /** Le dossier de chaque document (classement automatique). */
+    var dossiers by mutableStateOf<Map<String, String>>(emptyMap()); private set
 
     /** Copie prete a partir (l'ecran ouvre alors le mail ou le partage). */
     var envoi by mutableStateOf<com.jmdargere.scansmart.data.Envoi?>(null)
@@ -316,8 +366,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 1.1 : la taille choisie ne sert qu'a l'envoi. Si le document est plus gros, une copie reduite est preparee
      * (l'original de bonne qualite reste sur le telephone).
      */
-    fun preparerEnvoi(uris: List<Uri>, pdf: Boolean, sujet: String, parMail: Boolean) {
+    fun preparerEnvoi(uris: List<Uri>, pdf: Boolean, sujet: String, parMail: Boolean, a: String? = null) {
         if (uris.isEmpty()) return
+        destinataire = a
         run("Préparation de l'envoi", bandeau = false) {
             val e = withContext(Dispatchers.IO) {
                 Export.copiePourEnvoi(ctx, uris, pdf, sujet, reglages.octetsMax, parMail, progress())
@@ -364,6 +415,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val l = withContext(Dispatchers.IO) { runCatching { Export.liste(ctx, 200) }.getOrDefault(emptyList()) }
             documents = l
             textes = withContext(Dispatchers.IO) { l.associate { it.uri.toString() to Texte.simple(Texte.texte(ctx, it.uri)) } }
+            dossiers = withContext(Dispatchers.IO) {
+                l.associate { d ->
+                    d.uri.toString() to (Texte.dossierGarde(ctx, d.uri)
+                        ?: if (d.nom.contains("photo", true) && !d.pdf) "Photos" else Texte.dossier(Texte.texte(ctx, d.uri)))
+                }
+            }
         }
     }
 

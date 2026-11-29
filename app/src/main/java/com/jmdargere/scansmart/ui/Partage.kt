@@ -18,11 +18,13 @@ object Partage {
         }
     }
 
-    private fun envoi(uris: List<Uri>, pdf: Boolean, sujet: String): Intent {
+    private fun envoi(uris: List<Uri>, pdf: Boolean, sujet: String, a: String? = null): Intent {
         val i = if (uris.size == 1) Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, uris[0])
                 else Intent(Intent.ACTION_SEND_MULTIPLE).putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
         i.type = mime(pdf)
         i.putExtra(Intent.EXTRA_SUBJECT, sujet)
+        // 1.5 : contact habituel : son adresse est deja remplie
+        if (!a.isNullOrBlank()) i.putExtra(Intent.EXTRA_EMAIL, arrayOf(a))
         i.clipData = ClipData.newRawUri(sujet, uris[0]).apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         return i
@@ -35,8 +37,9 @@ object Partage {
     }
 
     /** Seulement les applis de mail (Gmail, Outlook...) ; s'il n'y en a pas, toutes les applis. */
-    fun envoyerMail(ctx: Context, uris: List<Uri>, pdf: Boolean, sujet: String) {
+    fun envoyerMail(ctx: Context, uris: List<Uri>, pdf: Boolean, sujet: String, a: String? = null) {
         if (uris.isEmpty()) return
+        val dest = a
         // les applis de mail du telephone (celles qui savent ouvrir un lien « mailto: »)
         // on vise directement leur fenetre « nouveau mail » (sinon Gmail propose aussi « Chat »)
         val pm = ctx.packageManager
@@ -44,8 +47,8 @@ object Partage {
             .distinctBy { it.activityInfo.packageName }
             .mapNotNull { ri ->
                 val a = ri.activityInfo
-                envoi(uris, pdf, sujet).setClassName(a.packageName, a.name).takeIf { it.resolveActivity(pm) != null }
-                    ?: envoi(uris, pdf, sujet).setPackage(a.packageName).takeIf { it.resolveActivity(pm) != null }
+                envoi(uris, pdf, sujet, dest).setClassName(a.packageName, a.name).takeIf { it.resolveActivity(pm) != null }
+                    ?: envoi(uris, pdf, sujet, dest).setPackage(a.packageName).takeIf { it.resolveActivity(pm) != null }
             }
         val ok = runCatching {
             when (intents.size) {

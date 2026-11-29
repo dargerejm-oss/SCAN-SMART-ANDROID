@@ -40,6 +40,75 @@ object Texte {
     fun simple(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{Mn}+"), "").lowercase()
 
+    // ------------------------------------------------------------------ 1.5 : classement automatique en dossiers
+
+    /** Les dossiers, dans l'ordre d'affichage. */
+    val DOSSIERS = listOf("Santé", "Impôts et administration", "Banque", "Maison", "Voiture", "Travail", "Factures", "Photos", "Autres")
+    val EMOJI = mapOf("Santé" to "🩺", "Impôts et administration" to "🏛️", "Banque" to "🏦", "Maison" to "🏠", "Voiture" to "🚗",
+        "Travail" to "💼", "Factures" to "🧾", "Photos" to "🖼️", "Autres" to "📁")
+
+    private val motsDossiers = mapOf(
+        "Santé" to listOf("ordonnance", "medecin", "docteur", "pharmacie", "mutuelle", "cpam", "ameli", "assurance maladie", "hopital",
+            "clinique", "laboratoire", "analyses", "radiologie", "dentiste", "kinesitherapeute", "infirmier", "carte vitale", "remboursement de soins"),
+        "Impôts et administration" to listOf("impot", "dgfip", "impots.gouv", "taxe fonciere", "taxe d'habitation", "avis d'imposition",
+            "tresor public", "prefecture", "mairie", "caf", "urssaf", "france travail", "pole emploi", "ants", "carte d'identite",
+            "passeport", "etat civil", "acte de naissance", "retraite", "carsat"),
+        "Banque" to listOf("releve de compte", "releve d'identite bancaire", "iban", "bic", "banque", "credit agricole", "bnp", "societe generale",
+            "lcl", "caisse d'epargne", "banque populaire", "credit mutuel", "boursorama", "pret", "virement", "carte bancaire", "solde"),
+        "Maison" to listOf("loyer", "quittance", "bail", "syndic", "copropriete", "edf", "engie", "enedis", "grdf", "veolia", "suez",
+            "electricite", "gaz", "eau potable", "assurance habitation", "multirisque", "orange", "sfr", "free", "bouygues", "sosh", "box internet", "chauffage"),
+        "Voiture" to listOf("carte grise", "certificat d'immatriculation", "permis de conduire", "controle technique", "assurance auto",
+            "vehicule", "garage", "immatriculation", "avis de contravention", "amende", "peage", "carburant"),
+        "Travail" to listOf("bulletin de salaire", "bulletin de paie", "contrat de travail", "employeur", "attestation employeur",
+            "salaire net", "conges payes", "fiche de paie"),
+    )
+
+    /** Le dossier d'un document d'apres son texte (le dossier qui a le plus de mots reconnus). */
+    fun dossier(texte: String, photo: Boolean = false): String {
+        if (photo) return "Photos"
+        val t = simple(texte)
+        if (t.isBlank()) return "Autres"
+        val scores = motsDossiers.mapValues { (_, mots) -> mots.count { Regex("(^|[^a-z])" + Regex.escape(it) + "([^a-z]|$)").containsMatchIn(t) } }
+        val meilleur = scores.maxByOrNull { it.value }
+        return when {
+            meilleur != null && meilleur.value > 0 -> meilleur.key
+            Regex("\\bfacture\\b").containsMatchIn(t) -> "Factures"
+            else -> "Autres"
+        }
+    }
+
+    private fun fichierDossier(ctx: Context, uri: Uri): File = File(fichier(ctx, uri).path.removeSuffix(".txt") + ".dossier")
+    fun garderDossier(ctx: Context, uri: Uri, d: String) { runCatching { fichierDossier(ctx, uri).writeText(d) } }
+    fun dossierGarde(ctx: Context, uri: Uri): String? = runCatching { fichierDossier(ctx, uri).takeIf { it.exists() }?.readText() }.getOrNull()
+
+    // ------------------------------------------------------------------ 1.5 : date limite (a payer avant le...)
+
+    /**
+     * La date limite trouvee dans le texte (« à payer avant le 15/12/2026 », « date d'échéance : 15 décembre 2026 »...),
+     * en millisecondes a minuit ce jour-la ; null si aucune, ou si elle est deja passee.
+     */
+    fun echeance(texte: String): Long? {
+        val t = simple(texte)
+        val declencheurs = Regex("(a payer|a regler|payer avant|regler avant|date limite|date d'echeance|echeance|avant le|au plus tard le|prelevement le|exigible le|a acquitter)")
+        val dateChiffres = Regex("(\\d{1,2})[/.-](\\d{1,2})[/.-](\\d{4}|\\d{2})")
+        val dateLettres = Regex("(\\d{1,2})(?:er)?\\s+(" + moisLongs.joinToString("|") + ")\\s+(\\d{4})")
+        val maintenant = System.currentTimeMillis()
+        for (m in declencheurs.findAll(t)) {
+            val zone = t.substring(m.range.last + 1, minOf(t.length, m.range.last + 60))
+            val (j, mo, a) = dateChiffres.find(zone)?.let { d ->
+                var an = d.groupValues[3].toInt(); if (an < 100) an += 2000
+                Triple(d.groupValues[1].toInt(), d.groupValues[2].toInt(), an)
+            } ?: dateLettres.find(zone)?.let { d ->
+                Triple(d.groupValues[1].toInt(), moisLongs.indexOf(d.groupValues[2]) + 1, d.groupValues[3].toInt())
+            } ?: continue
+            if (j !in 1..31 || mo !in 1..12) continue
+            val c = Calendar.getInstance().apply { clear(); set(a, mo - 1, j, 0, 0, 0) }
+            // une date limite raisonnable : pas passee, et dans les 18 mois
+            if (c.timeInMillis > maintenant && c.timeInMillis < maintenant + 548L * 24 * 3600 * 1000) return c.timeInMillis
+        }
+        return null
+    }
+
     // ------------------------------------------------------------------ nom propose
 
     private val types = listOf(
