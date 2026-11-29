@@ -30,13 +30,15 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/cle.keystore"
           echo "KEYSTORE_FILE=$RUNNER_TEMP/cle.keystore" >> "$GITHUB_ENV"
 
-      - name: Construire l'APK
+      - name: Construire l'APK complet et l'APK d'essai (30 jours)
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-        run: gradle assembleRelease --no-daemon
+        run: gradle assembleCompletRelease assembleEssaiRelease --no-daemon
 
-      - name: Renommer l'APK
-        run: cp app/build/outputs/apk/release/app-release.apk SCAN_SMART.apk
+      - name: Renommer les APK
+        run: |
+          cp app/build/outputs/apk/complet/release/app-complet-release.apk SCAN_SMART.apk
+          cp app/build/outputs/apk/essai/release/app-essai-release.apk SCAN_SMART_TEST_30_JOURS.apk
 
       - name: Fichier de version (pour la mise a jour depuis l'appli)
         run: |
@@ -54,4 +56,5 @@ jobs:
           make_latest: true
           files: |
             SCAN_SMART.apk
+            SCAN_SMART_TEST_30_JOURS.apk
             version.json

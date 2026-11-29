@@ -12,8 +12,8 @@ android {
         applicationId "com.jmdargere.scansmart"
         minSdk 30
         targetSdk 35
-        versionCode 3
-        versionName "1.2"
+        versionCode 4
+        versionName "1.3"
         // 1.2 : la lecture du texte embarque une bibliotheque par type de processeur. On ne garde que celles des telephones
         // (ARM). Pour l'emulateur du PC : gradle assembleRelease -Pemulateur
         ndk {
@@ -47,6 +47,21 @@ android {
             shrinkResources true
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             signingConfig signingConfigs.fixe
+        }
+    }
+
+    // Deux versions : "complet" (SCAN_SMART.apk) et "essai" de 30 jours (SCAN_SMART_TEST_30_JOURS.apk), comme Clean Smart.
+    // Meme identifiant : la version complete s'installe par-dessus l'essai et garde les documents et reglages.
+    flavorDimensions 'version'
+    productFlavors {
+        complet {
+            dimension 'version'
+            buildConfigField 'int', 'ESSAI_JOURS', '0'
+        }
+        essai {
+            dimension 'version'
+            buildConfigField 'int', 'ESSAI_JOURS', '30'
+            versionNameSuffix ' (essai 30 jours)'
         }
     }
 

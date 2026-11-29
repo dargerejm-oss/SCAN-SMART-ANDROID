@@ -21,8 +21,8 @@ object MiseAJour {
 
     private const val DEPOT = "https://github.com/dargerejm-oss/SCAN-SMART-ANDROID/releases/latest/download/"
 
-    /** Le lien direct (toujours la derniere version). */
-    const val lienApk = DEPOT + "SCAN_SMART.apk"
+    /** Le lien direct (toujours la derniere version) ; la version d'essai se met a jour avec l'APK d'essai. */
+    val lienApk: String get() = DEPOT + if (Essai.actif) "SCAN_SMART_TEST_30_JOURS.apk" else "SCAN_SMART.apk"
 
     /** Retourne le nom de la nouvelle version (ex. "1.8"), ou null si on est a jour. */
     fun verifier(ctx: Context, forcer: Boolean = false): String? {

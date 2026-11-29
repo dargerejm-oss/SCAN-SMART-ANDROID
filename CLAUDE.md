@@ -60,6 +60,12 @@
   vérifiée avec PyMuPDF) et 📎 assembler (`Export.assembler`, relit les JPEG de nos PDF). « 💬 Un souci ? » en bas de l'accueil.
 - `ndk.abiFilters` ARM seulement ; `-Pemulateur` ajoute x86_64 pour l'émulateur.
 
+## Version 1.3 : essai de 30 jours (comme Clean Smart)
+- Flavors `complet` (SCAN_SMART.apk) et `essai` (SCAN_SMART_TEST_30_JOURS.apk, `BuildConfig.ESSAI_JOURS` = 30), même identifiant.
+  `data/Essai.kt` (compte à rebours depuis le 1er lancement), ligne « 🎁 Version d'essai » sur l'accueil, écran `EssaiTermine` (`ui/Plus.kt`).
+  La mise à jour de l'essai télécharge l'APK d'essai (`MiseAJour.lienApk`). La page de présentation ne propose que l'essai.
+- Construire : `gradle assembleCompletRelease assembleEssaiRelease`.
+
 ## Mise à jour depuis l'appli
 - Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
 - Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,

@@ -75,6 +75,9 @@ enum class Ecran { ACCUEIL, PAGES, RECADRER, MANUEL, REGLAGES }
 @Composable
 fun ScanSmartApp(vm: AppViewModel) {
     val ctx = LocalContext.current
+    // version d'essai terminee : un seul ecran, pour obtenir la version complete
+    val joursEssai = remember { com.jmdargere.scansmart.data.Essai.joursRestants(ctx) }
+    if (com.jmdargere.scansmart.data.Essai.actif && joursEssai == 0) { EssaiTermine(); return }
     var ecran by rememberSaveable { mutableStateOf(Ecran.ACCUEIL) }
     var pageARecadrer by rememberSaveable { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
@@ -294,6 +297,13 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
                     }
                 }
             }
+        }
+        // l'essai : une simple ligne fine (la toucher ouvre les coordonnees pour la version complete)
+        if (com.jmdargere.scansmart.data.Essai.actif) item {
+            val jours = remember { com.jmdargere.scansmart.data.Essai.joursRestants(ctx) }
+            Text("🎁 Version d'essai · ${pluriel(jours, "jour")} restant${if (jours > 1) "s" else ""}  ›",
+                color = if (jours <= 5) Rouge else Violet, fontWeight = FontWeight.Bold, fontSize = 14.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().clickable { souci = true }.padding(vertical = 4.dp))
         }
         if (vm.pages.isNotEmpty()) item {
             CatTile("📄", "Continuer mon document",

@@ -192,3 +192,35 @@ fun SouciDialog(fermer: () -> Unit) {
         TextButton(onClick = fermer, modifier = Modifier.align(Alignment.CenterHorizontally)) { Text("Fermer", color = Gris, fontSize = 16.sp) }
     }
 }
+
+/** Fin de l'essai de 30 jours : un seul ecran, pour obtenir la version complete (les documents restent sur le telephone). */
+@Composable
+fun EssaiTermine() {
+    val ctx = LocalContext.current
+    val message = "Bonjour, je voudrais la version complète de Scan Smart.\nTéléphone : ${Build.MANUFACTURER} ${Build.MODEL}"
+    fun ouvrir(i: Intent) { runCatching { ctx.startActivity(i) } }
+    Column(Modifier.fillMaxWidth().background(Fond).padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Gap(40)
+        Text("📄", fontSize = 64.sp)
+        Gap(12)
+        Text("Scan Smart", fontSize = 28.sp, fontWeight = FontWeight.Black, color = Texte)
+        Gap(16)
+        Text("Ta période d'essai de 30 jours est terminée.", fontSize = 18.sp, fontWeight = FontWeight.Bold, color = Texte, textAlign = TextAlign.Center)
+        Gap(10)
+        Text("Merci d'avoir essayé Scan Smart ! Installe la version complète pour continuer à scanner. Tes documents déjà enregistrés restent sur le téléphone (Documents › Scan Smart).",
+            color = Gris, textAlign = TextAlign.Center, lineHeight = 22.sp)
+        Gap(20)
+        Text("Pour obtenir la version complète, écris-moi :", fontWeight = FontWeight.Bold, color = Texte, textAlign = TextAlign.Center)
+        Gap(10)
+        BigButton("💬 WhatsApp", color = Color(0xFF25D366)) {
+            ouvrir(Intent(Intent.ACTION_VIEW, Uri.parse("https://wa.me/33613371042?text=" + Uri.encode(message))))
+        }
+        Gap(8)
+        BigButton("✉️ E-mail", color = Bleu) {
+            ouvrir(Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:dargerejm@gmail.com"))
+                .putExtra(Intent.EXTRA_SUBJECT, "Scan Smart : version complète").putExtra(Intent.EXTRA_TEXT, message))
+        }
+        Gap(8)
+        Text("+33 6 13 37 10 42 · dargerejm@gmail.com", color = Gris, fontSize = 13.sp, textAlign = TextAlign.Center)
+    }
+}
