@@ -50,7 +50,7 @@ import com.jmdargere.scansmart.data.fmtBytes
 
 /** Une fenetre simple, comme les autres de l'appli. */
 @Composable
-private fun Fenetre(fermer: () -> Unit, contenu: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+fun Fenetre(fermer: () -> Unit, contenu: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
     Dialog(onDismissRequest = fermer) {
         Card(shape = RoundedCornerShape(24.dp), colors = CardDefaults.cardColors(containerColor = Carte)) {
             Column(Modifier.padding(20.dp).fillMaxWidth()) { contenu() }

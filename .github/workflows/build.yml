@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'claude/**']
   workflow_dispatch:
 
 permissions:
@@ -44,16 +44,21 @@ jobs:
         run: |
           VC=$(grep -oP 'versionCode \K\d+' app/build.gradle)
           VN=$(grep -oP 'versionName "\K[^"]+' app/build.gradle)
-          echo "{\"versionCode\": $VC, \"versionName\": \"$VN\"}" > version.json
+          if [ -f store/nouveautes.json ]; then
+            jq -n --argjson vc "$VC" --arg vn "$VN" --slurpfile n store/nouveautes.json '{versionCode:$vc, versionName:$vn, notes:$n[0]}' > version.json
+          else
+            echo "{\"versionCode\": $VC, \"versionName\": \"$VN\"}" > version.json
+          fi
           cat version.json
 
       - name: Publier l'APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: apk-${{ github.run_number }}
+          tag_name: ${{ github.ref_name == 'main' && format('apk-{0}', github.run_number) || format('test-{0}', github.run_number) }}
           name: SCAN SMART (version ${{ github.run_number }})
           target_commitish: ${{ github.sha }}
-          make_latest: true
+          make_latest: ${{ github.ref_name == 'main' }}
+          prerelease: ${{ github.ref_name != 'main' }}
           files: |
             SCAN_SMART.apk
             SCAN_SMART_TEST_30_JOURS.apk

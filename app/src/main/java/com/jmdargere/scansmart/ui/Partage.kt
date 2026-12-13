@@ -36,6 +36,17 @@ object Partage {
         runCatching { ctx.startActivity(Intent.createChooser(envoi(uris, pdf, sujet), "Envoyer avec…")) }
     }
 
+    /** 1.6 : directement WhatsApp (ou WhatsApp Business) ; s'il n'est pas installe, on propose toutes les applis. */
+    fun whatsapp(ctx: Context, uris: List<Uri>, pdf: Boolean, sujet: String) {
+        if (uris.isEmpty()) return
+        for (pk in listOf("com.whatsapp", "com.whatsapp.w4b")) {
+            val ok = runCatching { ctx.startActivity(envoi(uris, pdf, sujet).setPackage(pk)) }.isSuccess
+            if (ok) return
+        }
+        Toast.makeText(ctx, "WhatsApp n'est pas installé sur ce téléphone : choisis une autre appli.", Toast.LENGTH_LONG).show()
+        partager(ctx, uris, pdf, sujet)
+    }
+
     /** Seulement les applis de mail (Gmail, Outlook...) ; s'il n'y en a pas, toutes les applis. */
     fun envoyerMail(ctx: Context, uris: List<Uri>, pdf: Boolean, sujet: String, a: String? = null) {
         if (uris.isEmpty()) return

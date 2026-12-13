@@ -39,10 +39,15 @@ object MiseAJour {
             val js = JSONObject(c.inputStream.bufferedReader().use { it.readText() })
             val code = js.optInt("versionCode")
             val nom = js.optString("versionName")
-            p.edit().putLong("dernier", maintenant).putInt("code", code).putString("nouvelle", nom).apply()
+            val notes = js.optJSONObject("notes")?.optString("fr").orEmpty()
+            p.edit().putLong("dernier", maintenant).putInt("code", code).putString("nouvelle", nom).putString("notes_fr", notes).apply()
             nom.takeIf { code > BuildConfig.VERSION_CODE }
         }.getOrNull()
     }
+
+    /** 1.6 : ce que la nouvelle version apporte (texte court publie dans version.json), ou null. */
+    fun notes(ctx: Context): String? =
+        ctx.getSharedPreferences("mise_a_jour", Context.MODE_PRIVATE).getString("notes_fr", null)?.takeIf { it.isNotBlank() }
 
     /** Telecharge la nouvelle version dans le cache de l'appli (avec la progression du sablier). */
     fun telecharger(ctx: Context, progress: (String, Int) -> Unit): File {

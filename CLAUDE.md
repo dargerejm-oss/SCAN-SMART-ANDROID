@@ -82,6 +82,19 @@
   `CarteEcheance` dans le résultat → `data/Rappels.kt` : AlarmManager `setWindow` la veille à 10 h, relancé au démarrage
   (`RECEIVE_BOOT_COMPLETED`), notification « rappels » (permission POST_NOTIFICATIONS demandée à ce moment-là).
 
+## Version 1.6 : WhatsApp, aide « ? », À propos, Nouveautés, présentation
+- WhatsApp direct : bouton vert dans la fenêtre « C'est enregistré » et 💬 sur chaque document (`vm.preparerEnvoi(..., whatsapp = true)`,
+  `Partage.whatsapp` : essaie `com.whatsapp` puis `com.whatsapp.w4b`, sinon toutes les applis). La copie est réduite à la taille choisie.
+- Petit « ? » dans le bandeau bleu de chaque écran (sauf le mode d'emploi) : `AideDialog`, `texteAide(ecran)` (`ui/Aide.kt`).
+- « ℹ️ À propos · présentation » en bas de l'accueil (`AProposDialog` : version, auteur, WhatsApp, e-mail, Instagram, revoir la présentation).
+- Présentation animée `assets/presentation.gif` (copie dans `store/promo/`) lue par `ImageDecoder` / `AnimatedImageDrawable` (pas de bibliothèque).
+  Lancée seulement au tout premier démarrage (pref `accueil.presentation_vue`), rejouable depuis « À propos ».
+- « Quoi de neuf » : `store/nouveautes.json` (`fr`) est mis dans `version.json` par le workflow (jq) ; `MiseAJour.notes` ; texte au-dessus du bandeau orange.
+  Fiche « Nouveautés » (`NouveautesDialog`) une seule fois après une mise à jour (pref `accueil.nouveautes` = dernier versionCode vu ;
+  jamais sur une installation neuve : `lastUpdateTime - firstInstallTime`). Pour la prochaine version : changer ce texte ET `NouveautesDialog`.
+- Workflow : les branches `claude/**` publient une préversion `test-N` (jamais proposée par la mise à jour) ; seul `main` publie `apk-N` (dernière version).
+- Non compilé en local : vérifier le build GitHub, puis sur un téléphone.
+
 ## Mise à jour depuis l'appli
 - Le workflow publie `version.json` avec l'APK ; l'appli le lit à chaque retour (au plus toutes les 10 min).
 - Bandeau orange sur l'accueil → téléchargement + installation par PackageInstaller (`REQUEST_INSTALL_PACKAGES`,

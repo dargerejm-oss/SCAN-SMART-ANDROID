@@ -366,9 +366,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * 1.1 : la taille choisie ne sert qu'a l'envoi. Si le document est plus gros, une copie reduite est preparee
      * (l'original de bonne qualite reste sur le telephone).
      */
-    fun preparerEnvoi(uris: List<Uri>, pdf: Boolean, sujet: String, parMail: Boolean, a: String? = null) {
+    /** 1.6 : l'envoi en cours part directement par WhatsApp. */
+    var envoiWhatsapp by mutableStateOf(false)
+
+    fun preparerEnvoi(uris: List<Uri>, pdf: Boolean, sujet: String, parMail: Boolean, a: String? = null, whatsapp: Boolean = false) {
         if (uris.isEmpty()) return
         destinataire = a
+        envoiWhatsapp = whatsapp
         run("Préparation de l'envoi", bandeau = false) {
             val e = withContext(Dispatchers.IO) {
                 Export.copiePourEnvoi(ctx, uris, pdf, sujet, reglages.octetsMax, parMail, progress())

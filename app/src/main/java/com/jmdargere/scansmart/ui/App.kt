@@ -83,6 +83,26 @@ fun ScanSmartApp(vm: AppViewModel) {
     var pageARecadrer by rememberSaveable { mutableStateOf<String?>(null) }
     var confirm by remember { mutableStateOf<Confirm?>(null) }
     var choixTaille by remember { mutableStateOf(false) }
+    // 1.6 : aide « ? », fiche « Nouveautes » (une fois apres une mise a jour), presentation animee (tout premier demarrage)
+    var aide by remember { mutableStateOf(false) }
+    var nouveautes by remember { mutableStateOf(false) }
+    var presentation by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val prefs = ctx.getSharedPreferences("accueil", android.content.Context.MODE_PRIVATE)
+        val vu = prefs.getInt("nouveautes", 0)
+        val misAJour = runCatching {
+            val i = ctx.packageManager.getPackageInfo(ctx.packageName, 0); i.lastUpdateTime - i.firstInstallTime > 60_000
+        }.getOrDefault(false)
+        val neuve = vu == 0 && !misAJour
+        if (vu < BuildConfig.VERSION_CODE) {
+            prefs.edit().putInt("nouveautes", BuildConfig.VERSION_CODE).apply()
+            if (!neuve) nouveautes = true
+        }
+        if (!prefs.contains("presentation_vue")) {
+            prefs.edit().putBoolean("presentation_vue", true).apply()
+            if (neuve) { presentation = true; nouveautes = false }
+        }
+    }
 
     fun recadrer(id: String) { pageARecadrer = id; ecran = Ecran.RECADRER }
 
@@ -195,6 +215,7 @@ fun ScanSmartApp(vm: AppViewModel) {
                 Ecran.REGLAGES -> "Réglages"
             },
             retour = if (ecran == Ecran.ACCUEIL) null else ({ ecran = if (ecran == Ecran.RECADRER) Ecran.PAGES else Ecran.ACCUEIL }),
+            aide = if (ecran == Ecran.MANUEL) null else ({ aide = true }),
         )
         Box(Modifier.weight(1f).fillMaxWidth().navigationBarsPadding()) {
             when (ecran) {
@@ -232,6 +253,9 @@ fun ScanSmartApp(vm: AppViewModel) {
         }
     }
 
+    if (aide) AideDialog(texteAide(ecran), if (ecran == Ecran.MANUEL) null else ({ ecran = Ecran.MANUEL }), { aide = false })
+    if (presentation) PresentationDialog { presentation = false }
+    else if (nouveautes) NouveautesDialog { nouveautes = false }
     vm.busy?.let { BusyDialog(it) }
     vm.done?.let { DoneDialog(it) { vm.done = null } }
     confirm?.let { ConfirmDialog(it) { confirm = null } }
@@ -256,7 +280,10 @@ fun ScanSmartApp(vm: AppViewModel) {
     if (vm.mailEnAttente != null) ChoixDestinataire(vm)
     vm.envoi?.let { e ->
         LaunchedEffect(e) {
-            if (e.parMail) Partage.envoyerMail(ctx, e.uris, e.pdf, e.sujet, vm.destinataire) else Partage.partager(ctx, e.uris, e.pdf, e.sujet)
+            if (e.parMail) Partage.envoyerMail(ctx, e.uris, e.pdf, e.sujet, vm.destinataire)
+            else if (vm.envoiWhatsapp) Partage.whatsapp(ctx, e.uris, e.pdf, e.sujet)
+            else Partage.partager(ctx, e.uris, e.pdf, e.sujet)
+            vm.envoiWhatsapp = false
             vm.envoi = null
         }
     }
@@ -278,7 +305,7 @@ fun ScanSmartApp(vm: AppViewModel) {
 
 /** Bandeau bleu du haut, avec la fleche de retour. */
 @Composable
-fun Bandeau(titre: String, retour: (() -> Unit)?) {
+fun Bandeau(titre: String, retour: (() -> Unit)?, aide: (() -> Unit)? = null) {
     Row(Modifier.fillMaxWidth().background(Bleu).statusBarsPadding().height(60.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (retour != null) {
@@ -286,7 +313,13 @@ fun Bandeau(titre: String, retour: (() -> Unit)?) {
                 Text("←", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             }
         } else Spacer(Modifier.width(12.dp))
-        Text(titre, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold)
+        Text(titre, color = Color.White, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, modifier = Modifier.weight(1f))
+        // 1.6 : le petit « ? » : a quoi sert cet ecran
+        if (aide != null) {
+            Box(Modifier.size(44.dp).clip(RoundedCornerShape(22.dp)).background(Color.White.copy(alpha = 0.22f)).clickable(onClick = aide),
+                contentAlignment = Alignment.Center) { Text("?", color = Color.White, fontSize = 24.sp, fontWeight = FontWeight.Black) }
+            Spacer(Modifier.width(8.dp))
+        }
     }
 }
 
@@ -300,6 +333,8 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
     val ctx = LocalContext.current
     var plus by remember { mutableStateOf(false) }
     var souci by remember { mutableStateOf(false) }
+    var aPropos by remember { mutableStateOf(false) }
+    var revoir by remember { mutableStateOf(false) }
     var recherche by rememberSaveable { mutableStateOf("") }
     var dossier by rememberSaveable { mutableStateOf<String?>(null) }
     if (plus) PlusDialog(vm) { plus = false }
@@ -315,8 +350,14 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
             "Corbeille") { vm.mettreCorbeille(d) {} }) { aJeter = null }
     }
     if (souci) SouciDialog { souci = false }
+    if (aPropos) AProposDialog(presentation = { revoir = true }, manuel = manuel) { aPropos = false }
+    if (revoir) PresentationDialog { revoir = false }
     LazyColumn(contentPadding = PaddingValues(16.dp, 10.dp, 16.dp, 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         vm.nouvelleVersion?.let { v ->
+            // 1.6 : ce que la nouvelle version apporte
+            MiseAJour.notes(ctx)?.let { n ->
+                item { Text("✨ Quoi de neuf : $n", color = Texte, fontSize = 14.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 4.dp)) }
+            }
             item {
                 CatTile("🆕", "Nouvelle version $v disponible",
                     "Touche ici : elle se télécharge et s'installe toute seule (Android te demande juste « Mettre à jour »)",
@@ -387,7 +428,7 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
                 Text("Aucun document ne contient « ${recherche.trim()} ».", color = Gris, fontSize = 15.sp, modifier = Modifier.padding(4.dp))
             }
             items(liste, key = { it.uri.toString() }) { d ->
-                LigneDocument(d, jeter = { if (d.pdf) aJeter = d else vm.mettreCorbeille(d) { s -> corbeille.launch(IntentSenderRequest.Builder(s).build()) } }) { mail ->
+                LigneDocument(d, whatsapp = { vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), false, whatsapp = true) }, jeter = { if (d.pdf) aJeter = d else vm.mettreCorbeille(d) { s -> corbeille.launch(IntentSenderRequest.Builder(s).build()) } }) { mail ->
                     if (mail) vm.envoyerParMail(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'))
                     else vm.preparerEnvoi(listOf(d.uri), d.pdf, d.nom.substringBeforeLast('.'), false)
                 }
@@ -415,6 +456,10 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
                 modifier = Modifier.fillMaxWidth().clickable { souci = true }.padding(top = 6.dp, bottom = 2.dp))
         }
         item {
+            Text("ℹ️ À propos · présentation", color = Gris, fontWeight = FontWeight.Bold, fontSize = 15.sp, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().clickable { aPropos = true }.padding(top = 2.dp, bottom = 2.dp))
+        }
+        item {
             Text("Version ${BuildConfig.VERSION_NAME} · Vérifier les mises à jour", color = Gris, fontSize = 13.sp,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().clickable { vm.verifierMiseAJour(true) }.padding(10.dp))
@@ -423,7 +468,7 @@ fun Accueil(vm: AppViewModel, scanner: () -> Unit, galerie: () -> Unit, carte: (
 }
 
 @Composable
-fun LigneDocument(d: DocEnregistre, jeter: () -> Unit, envoyer: (parMail: Boolean) -> Unit) {
+fun LigneDocument(d: DocEnregistre, whatsapp: () -> Unit, jeter: () -> Unit, envoyer: (parMail: Boolean) -> Unit) {
     val ctx = LocalContext.current
     val date = remember(d.date) { SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.FRANCE).format(Date(d.date)) }
     BoxCard(onClick = { Partage.ouvrir(ctx, d.uri, d.pdf) }) {
@@ -434,14 +479,19 @@ fun LigneDocument(d: DocEnregistre, jeter: () -> Unit, envoyer: (parMail: Boolea
                 Text(d.nom, fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = Texte)
                 Text("${fmtBytes(d.octets)} · $date", color = Gris, fontSize = 13.sp)
             }
-            Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Violet)
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Violet)
                 .clickable { envoyer(true) },
-                contentAlignment = Alignment.Center) { Text("✉️", fontSize = 24.sp) }
-            Spacer(Modifier.width(8.dp))
-            Box(Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Carte2)
+                contentAlignment = Alignment.Center) { Text("✉️", fontSize = 22.sp) }
+            Spacer(Modifier.width(6.dp))
+            // 1.6 : WhatsApp directement
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF25D366))
+                .clickable(onClick = whatsapp),
+                contentAlignment = Alignment.Center) { Text("💬", fontSize = 22.sp) }
+            Spacer(Modifier.width(6.dp))
+            Box(Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(Carte2)
                 .clickable { envoyer(false) },
-                contentAlignment = Alignment.Center) { Text("📤", fontSize = 24.sp) }
-            Spacer(Modifier.width(8.dp))
+                contentAlignment = Alignment.Center) { Text("📤", fontSize = 22.sp) }
+            Spacer(Modifier.width(6.dp))
             // 1.4 : corbeille d'Android (recuperable 30 jours), Android demande confirmation
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(Rouge.copy(alpha = 0.12f))
                 .clickable(onClick = jeter),
@@ -549,7 +599,11 @@ fun ResultatDialog(vm: AppViewModel, r: Resultat, taille: Float, envoyer: (parMa
                     fontSize = 13.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().clickable { ajout = true }.padding(6.dp))
                 Gap(8)
-                BigButton("📤 Partager (WhatsApp, Drive…)", color = Turquoise) { envoyer(false) }
+                BigButton("💬 Envoyer par WhatsApp", color = Color(0xFF25D366)) {
+                    vm.preparerEnvoi(r.uris, r.pdf, r.nom.substringBeforeLast(".pdf").substringBeforeLast(".jpg"), false, whatsapp = true)
+                }
+                Gap(8)
+                BigButton("📤 Autres applis (Drive, Messages…)", color = Turquoise) { envoyer(false) }
                 Gap(8)
                 BigButton("👁️ Ouvrir", color = Carte2) { Partage.ouvrir(ctx, r.uris[0], r.pdf) }
                 Gap(8)
